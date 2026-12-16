@@ -1,0 +1,366 @@
+{
+ "batches": [
+  {
+   "name": "PMW 2025 Batch 1",
+   "period": "Juni 2025",
+   "winners": [
+    {
+     "kategori": "teknologi_inovatif",
+     "nama_usaha": "GLOBALCONNECT: Platform Digital Untuk Kolaborasi Asosiasi Mahasiswa Lintas Negara",
+     "nama_ketua": "Tamtatsila Dwi Ardiansyah",
+     "npm": "23047010012",
+     "prodi": null
+    },
+    {
+     "kategori": "teknologi_inovatif",
+     "nama_usaha": "Kopicast",
+     "nama_ketua": "Mohammad Nizar Riswanda",
+     "npm": "21083010015",
+     "prodi": null
+    },
+    {
+     "kategori": "teknologi_inovatif",
+     "nama_usaha": "Nusantara Machinery: Transformasi Produksi UMKM dengan Inovasi Mesin Food Grade Untuk Meningkatkan Efisiensi, Efektivitas, Higienitas, dan Profitabilitas Usaha Secara Berkelanjutan",
+     "nama_ketua": "Naimul Falah",
+     "npm": "23052010042",
+     "prodi": null
+    },
+    {
+     "kategori": "teknologi_inovatif",
+     "nama_usaha": "Camp - Cuss : Transportasi Online dari, untuk, oleh Mahasiswa harga flat dan aman",
+     "nama_ketua": "Achmad Adelard Aflah Afi Putra",
+     "npm": "24084010004",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_budidaya",
+     "nama_usaha": "VERA:Inovasi Terrarium Naratif sebagai Medium Personal untuk Menyuarakan Cerita dan Emosi melalui Seni Visual",
+     "nama_ketua": "SYIFA AULIA RAHMAH",
+     "npm": "23031010051",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_budidaya",
+     "nama_usaha": "KOKEYA: INOVASI KOKEDAMA DENGAN SENTUHAN CAHAYA",
+     "nama_ketua": "Alfi Rahmawati",
+     "npm": "22012010069",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "CocoSponge: Inovasi Spons Ramah Lingkungan Berbahan Serat Kelapa sebagai Alternatif Pembersih Alami yang Tahan Lama dan Biodegradable",
+     "nama_ketua": "Rahayu Kartika Sari",
+     "npm": "22082010146",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "SABOOBA: Inovasi Sabun Batang Serbaguna Berbahan Dasar Kelapa Murni dan Minyak Esensial Alami sebagai Solusi Kebersihan Ramah Kulit dan Ramah Lingkungan",
+     "nama_ketua": "Grisska Adelia",
+     "npm": "22082010070",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "Joyful Lumicharm",
+     "nama_ketua": "Wahyu Ida Nurmasriyanti",
+     "npm": "22041010140",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "MEMORA KEY: Inovasi Gantungan Kunci dengan Foto Kenangan yang Bisa Dibawa Kemana Saja",
+     "nama_ketua": "Dinda Aulia Rossa",
+     "npm": "23013010141",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "NusaBucha: Inovasi Minuman Kombucha Tropis Berbahan Lokal sebagai Alternatif Menyegarkan dan Ramah Pencernaan yang Terinspirasi dari Cita Rasa Khas Indonesia",
+     "nama_ketua": "Marshanda Thyrza Belvastavidha Putri",
+     "npm": "22051010014",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "ELVANOR: Inovasi Parfum Natural Refillable Berbasis Jeruk Nipis, Bunga Lokal, dan Fermentasi Kopi Sebagai Alternatif Wewangian Sehat dan Berkelanjutan Bagi Generasi Muda",
+     "nama_ketua": "MUHAMMAD ANANDA HARIADI",
+     "npm": "24081010023",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "AROMAT-ECO: Lilin Aromaterapi Dari Minyak Jelantah dan Rempah Lokal",
+     "nama_ketua": "Erna Novita Anggie",
+     "npm": "23083010038",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "LerakBliss: Detergen Alami dari Buah Lerak untuk Hidup Lebih Sehat dan Berkelanjutan",
+     "nama_ketua": "M. Aghis Sufiantoro Saputra",
+     "npm": "21082010134",
+     "prodi": null
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "COFRESH : INOVASI PEMANFAATAN LIMBAH AMPAS KOPI SEBAGAI PRODUK PENGHARUM KAKI RAMAH LINGKUNGAN",
+     "nama_ketua": "Diah Pitaloka Rachmawati",
+     "npm": "22082010053",
+     "prodi": null
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "FlyPcorn: Inovasi PopCorn dengan basis Jagung Pipil dan Bunga Telang sebagai Solusi Camilan Sehat bagi para Kaum Milenial dan Gen Z yang Terbatas dengan Pilihan Camilan Sehat",
+     "nama_ketua": "Nur Latifah Royhannah",
+     "npm": "23012010098",
+     "prodi": null
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "Segaraya: Inovasi Infused Water Berbahan Buah dan Rempah Alami Khas Nusantara sebagai Minuman Sehat, Segar, dan Alami untuk Menunjang Gaya Hidup Aktif dan Seimbang",
+     "nama_ketua": "Hanna Astaudillah Nafita",
+     "npm": "21082010198",
+     "prodi": null
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "SayWrap (Sayur Wrap): Inovasi Salad Wrap Sehat Berbahan Sayuran Segar dan Saus Rendah Kalori Sebagai Menu Diet Praktis dan Bernutrisi",
+     "nama_ketua": "Dhinda Vesta Lasmarya Br. Capah",
+     "npm": "21025010219",
+     "prodi": null
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "VitaSnack: Inovasi Camilan Sehat Berbahan Buah dan Sayur Asli yang Dikeringkan sebagai Alternatif Snack Alami, Renyah, dan Bernutrisi",
+     "nama_ketua": "Dhimas Ardhi Maulana Saputra",
+     "npm": "21082010178",
+     "prodi": null
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "Mori Crunch Cookies: Inovasi Cookies dengan berbahan Kelor Asli dan Stevia pengganti Gula Sebagai Camilan Sehat Tetap dengan Manfaatnya Terutama Pencegah Diabetes",
+     "nama_ketua": "Karoma",
+     "npm": "23013010294",
+     "prodi": null
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "TAVO BITES: Inovasi Pangan Fungsional Berbasis Limbah Kulit Pisang dan Ampas Tempe Guna Pencegahan Stunting",
+     "nama_ketua": "ANANDITHA FRISSILA UTAMA",
+     "npm": "24034010024",
+     "prodi": null
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "Pitzy : Inovasi Keripik Biji Alpukat sebagai Alternatif Cemilan Sehat Pencegah Kanker dan Upaya Reduksi Limbah Pangan",
+     "nama_ketua": "Thania Dwi Rahma",
+     "npm": "23013010191",
+     "prodi": null
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "Pemanfaatan Limbah Duri Ikan Layang Menjadi Inovasi Camilan Sehat Kaya Nutrisi dengan A.R Smart Packaging Sebagai Upaya Peningkatan Kepadatan Tulang dan Penurunan Tingkat Stunting",
+     "nama_ketua": "Risa Damayani",
+     "npm": "23033010078",
+     "prodi": null
+    },
+    {
+     "kategori": "jasa_perdagangan",
+     "nama_usaha": "Muara Visual: Agensi desain kolaboratif berbasis komunitas yang hadir untuk menjawab kebutuhan branding visual UMKM Indonesia secara cepat, terjangkau, dan profesional.",
+     "nama_ketua": "Anggi Trisna Sari",
+     "npm": "22082010078",
+     "prodi": null
+    },
+    {
+     "kategori": "jasa_perdagangan",
+     "nama_usaha": "AIXY: AI Automation Agency Menyediakan Solusi AI Berbasis Masalah untuk Bisnis & UMKM",
+     "nama_ketua": "Naufal Ricko Maulana Pasha",
+     "npm": "23083010054",
+     "prodi": null
+    }
+   ]
+  },
+  {
+   "name": "PMW 2025 Batch 2",
+   "period": "September 2025",
+   "winners": [
+    {
+     "kategori": "teknologi_inovatif",
+     "nama_usaha": "HYDRO OTO: Pompa Galon Otomatis Berbasis Infrared Proximity untuk Kemudahan Tanpa Sentuhan",
+     "nama_ketua": "Muhammad Mafaza Pratama Putra",
+     "npm": "23032010129",
+     "prodi": "Teknik Industri"
+    },
+    {
+     "kategori": "teknologi_inovatif",
+     "nama_usaha": "KREAVARA: Platform SaaS Kolaboratif untuk Branding UMKM Berbasis AI & Komunitas",
+     "nama_ketua": "Nur Muhammad Zam Zami Zen",
+     "npm": "21082010189",
+     "prodi": "Sistem Informasi"
+    },
+    {
+     "kategori": "teknologi_inovatif",
+     "nama_usaha": "Leafora: penyedia paket sensor plug and play untuk tanah dan cuaca plus platform AI yang memberi rekomendasi agronomis lokal",
+     "nama_ketua": "Zetha Aulizna Permana",
+     "npm": "21082010175",
+     "prodi": "Sistem Informasi"
+    },
+    {
+     "kategori": "teknologi_inovatif",
+     "nama_usaha": "REDICIUS TEKNOLOGI : Presensi Menggunakan RFID Dengan Sistem Poin Siswa",
+     "nama_ketua": "Jevan Surya Pratama",
+     "npm": "25082010069",
+     "prodi": "Sistem Informasi"
+    },
+    {
+     "kategori": "teknologi_inovatif",
+     "nama_usaha": "MAHASISWAGO: Solusi Digital Freelance bagi Mahasiswa sebagai Penyedia Jasa untuk Masyarakat Umum",
+     "nama_ketua": "Fiki Ardiansyah",
+     "npm": "25082010075",
+     "prodi": "Sistem Informasi"
+    },
+    {
+     "kategori": "industri_budidaya",
+     "nama_usaha": "Green Loop Farming: Inovasi Budidaya Ternak Ikan Lele yang dipadukan dengan Budidaya Ternak Ayam dengan Prinsip Ekonomi Sirkular",
+     "nama_ketua": "Muchamad Fajar Sholachuddin",
+     "npm": "22013010139",
+     "prodi": "Akuntansi"
+    },
+    {
+     "kategori": "industri_budidaya",
+     "nama_usaha": "Branang: Pembibitan Bawang Merah Menggunakan Semi Solar Dryer Sebagai Solusi Penyediaan Bibit Bawang Merah Di Musim Penghujan Murah Dan Efisien",
+     "nama_ketua": "Mohamad Danang Imam Danu Arta",
+     "npm": "21071010024",
+     "prodi": "Hukum"
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "COCOMAT: Tatakan Cup Coffee Kreatif dari Cocopeat & Gelatin sebagai Solusi Limbah dan Merchandise Eco-Frendly untuk Kampus Bela Negara",
+     "nama_ketua": "Hudama Abdillah Firdaus",
+     "npm": "24071010147",
+     "prodi": "Hukum"
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "BRIQCOFF : INOVASI PEMANFAATAN LIMBAH AMPAS KOPI SEBAGAI PRODUK BRIKET RAMAH LINGKUNGAN",
+     "nama_ketua": "Putri Wahyu W",
+     "npm": "22032010163",
+     "prodi": "Teknik Industri"
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "D'SIGN : Platform Freelancer Desain",
+     "nama_ketua": "Naufal Ghani Bekti",
+     "npm": "24082010162",
+     "prodi": "Sistem Informasi"
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "COCOLEAF: Produk Pembersih Green Eco",
+     "nama_ketua": "Marshanda Thyrza Belvastavidha Putri",
+     "npm": "22051010014",
+     "prodi": "Arsitektur"
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "Recycling Plastic Bottle Waste \"Captivated\"",
+     "nama_ketua": "Sinta Ramadhani",
+     "npm": "24031010046",
+     "prodi": "Teknik Kimia"
+    },
+    {
+     "kategori": "industri_kreatif",
+     "nama_usaha": "CaRing (Calm Ring)",
+     "nama_ketua": "Fatharani Rizanna Rosemary Fatima",
+     "npm": "24013010283",
+     "prodi": "Akuntansi"
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "LeafyCrunch – cookies renyah berbahan daun kelor.",
+     "nama_ketua": "Hanna Astaudillah Nafita",
+     "npm": "21082010198",
+     "prodi": "Sistem Informasi"
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "“TROPIYAM” : Tropical Twist of Tomyam in Coconut Bowl",
+     "nama_ketua": "Dhinda Vesta Lasmarya Capah",
+     "npm": "21025010219",
+     "prodi": "Teknik Lingkungan"
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "Rolly - Rolly Pizza",
+     "nama_ketua": "Davina Damayanti",
+     "npm": "23041010118",
+     "prodi": "Administrasi Publik"
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "Nilabeetz Gummies: Permen Gummy dari Gelatin Ikan Nila dengan Ekstrak Buah Bit sebagai Sumber Antioksidan dan Anti-Kanker",
+     "nama_ketua": "Bryan Reinaldo",
+     "npm": "24032010055",
+     "prodi": "Teknik Industri"
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "“WELLBAR” (Wellness Bar) : Inovasi Camilan Sandwich Sehat Berbasis Jamu",
+     "nama_ketua": "Nadiva Putri Rahmadani",
+     "npm": "24042010036",
+     "prodi": "Administrasi Bisnis"
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "FRUISCA TEA",
+     "nama_ketua": "NUR AINI RAMADANI",
+     "npm": "23031010062",
+     "prodi": "Teknik Kimia"
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "Golden Green Strips: Inovasi Pangan Fungsional Vegetarian Berbasis Biji Labu Kuning dan Seledri sebagai Camilan Sehat Penurun Kolesterol dan Asam Urat",
+     "nama_ketua": "Laila Widyaiswara Sukardi",
+     "npm": "22032010023",
+     "prodi": "Teknik Industri"
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "PENTOLIN: Inovasi Pentol Ikan Gabus sebagai solusi permasalahan gizi",
+     "nama_ketua": "Muhammad Hasbi Maulana",
+     "npm": "25082010047",
+     "prodi": "Sistem Informasi"
+    },
+    {
+     "kategori": "makanan_minuman",
+     "nama_usaha": "Puterin Ice : Es Puter Sehat Menggunakan Stevia, Bunga Telang dan Crumble Tempe Cokelat yang Ramah Diet untuk Pasien Beresiko Diabetes",
+     "nama_ketua": "Ricky Rafael",
+     "npm": "25082010045",
+     "prodi": "Sistem Informasi"
+    },
+    {
+     "kategori": "jasa_perdagangan",
+     "nama_usaha": "Lave Street",
+     "nama_ketua": "Hanif Rasendra Putra",
+     "npm": "24082010166",
+     "prodi": "Sistem Informasi"
+    },
+    {
+     "kategori": "jasa_perdagangan",
+     "nama_usaha": "DURENT: Digital Umbrella Rent UPNVJT",
+     "nama_ketua": "Dellen Fiven Arisena",
+     "npm": "23035010047",
+     "prodi": "Teknik Sipil"
+    },
+    {
+     "kategori": "jasa_perdagangan",
+     "nama_usaha": "BRÉVA: INOVASI ECO-FRIENDLY JEWELRY DARI PEMANFAATAN BUBUK AMPAS KOPI UNTUK GAYA HIDUP BERKELANJUTAN",
+     "nama_ketua": "Sayyid Aqil Wastatama",
+     "npm": "22082010201",
+     "prodi": "Sistem Informasi"
+    }
+   ]
+  }
+ ]
+}

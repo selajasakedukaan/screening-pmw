@@ -1,0 +1,134 @@
+{
+ "source": "Penilaian PMW 2025 Batch 2 (rata-rata 2 reviewer)",
+ "overall": {
+  "winners": {
+   "n": 21,
+   "total_mean": 80.8,
+   "total_min": 66.0,
+   "total_max": 89.5,
+   "criteria_mean": {
+    "deskripsi": 16.2,
+    "produk": 20.1,
+    "pasar": 16.3,
+    "keuangan": 16.0,
+    "pengembangan": 12.1
+   }
+  },
+  "non_winners": {
+   "n": 31,
+   "total_mean": 70.6,
+   "total_min": 51.5,
+   "total_max": 86.0,
+   "criteria_mean": {
+    "deskripsi": 14.0,
+    "produk": 17.0,
+    "pasar": 14.3,
+    "keuangan": 14.3,
+    "pengembangan": 11.1
+   }
+  },
+  "reviewer_gap_mean": 11.3
+ },
+ "by_category": {
+  "makanan_minuman": {
+   "winners": {
+    "n": 8,
+    "total_mean": 83.8,
+    "total_min": 77.5,
+    "total_max": 89.5,
+    "criteria_mean": {
+     "deskripsi": 16.9,
+     "produk": 21.5,
+     "pasar": 17.4,
+     "keuangan": 15.8,
+     "pengembangan": 12.2
+    }
+   },
+   "non_winners": {
+    "n": 24,
+    "total_mean": 70.8,
+    "total_min": 62.0,
+    "total_max": 86.0,
+    "criteria_mean": {
+     "deskripsi": 14.0,
+     "produk": 16.8,
+     "pasar": 14.4,
+     "keuangan": 14.6,
+     "pengembangan": 11.0
+    }
+   }
+  },
+  "jasa_perdagangan": {
+   "winners": {
+    "n": 2,
+    "total_mean": 68.2,
+    "total_min": 66.0,
+    "total_max": 70.5,
+    "criteria_mean": {
+     "deskripsi": 13.8,
+     "produk": 14.5,
+     "pasar": 14.0,
+     "keuangan": 15.5,
+     "pengembangan": 10.5
+    }
+   },
+   "non_winners": {
+    "n": 2,
+    "total_mean": 65.5,
+    "total_min": 51.5,
+    "total_max": 79.5,
+    "criteria_mean": {
+     "deskripsi": 13.2,
+     "produk": 16.2,
+     "pasar": 13.0,
+     "keuangan": 12.0,
+     "pengembangan": 11.0
+    }
+   }
+  },
+  "teknologi_inovatif": {
+   "winners": {
+    "n": 5,
+    "total_mean": 77.8,
+    "total_min": 72.5,
+    "total_max": 85.0,
+    "criteria_mean": {
+     "deskripsi": 16.0,
+     "produk": 18.7,
+     "pasar": 15.3,
+     "keuangan": 15.8,
+     "pengembangan": 12.0
+    }
+   },
+   "non_winners": null
+  },
+  "industri_kreatif": {
+   "winners": {
+    "n": 6,
+    "total_mean": 83.6,
+    "total_min": 77.5,
+    "total_max": 89.0,
+    "criteria_mean": {
+     "deskripsi": 16.4,
+     "produk": 21.2,
+     "pasar": 16.4,
+     "keuangan": 16.8,
+     "pengembangan": 12.8
+    }
+   },
+   "non_winners": {
+    "n": 5,
+    "total_mean": 71.8,
+    "total_min": 60.0,
+    "total_max": 78.0,
+    "criteria_mean": {
+     "deskripsi": 14.5,
+     "produk": 17.8,
+     "pasar": 14.4,
+     "keuangan": 13.5,
+     "pengembangan": 11.6
+    }
+   }
+  }
+ }
+}
