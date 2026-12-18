@@ -41,12 +41,30 @@ AI_PASSES = max(1, min(int(os.getenv("AI_PASSES", "1")), 3))
 # Batas karakter teks proposal yang dikirim ke AI (sekitar 30 ribu token).
 MAX_PROPOSAL_CHARS = int(os.getenv("MAX_PROPOSAL_CHARS", "120000"))
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "30"))
+MAX_UPLOAD_FILES = max(1, int(os.getenv("PMW_MAX_FILES", "50")))
+MAX_EXCEL_MB = max(1, int(os.getenv("PMW_MAX_EXCEL_MB", "10")))
+DEBUG = os.getenv("PMW_DEBUG", "").lower() in ("1", "true", "yes")
 WORKERS = max(1, int(os.getenv("PMW_WORKERS", "2")))  # kuota gratis Gemini kecil: jangan terlalu paralel
+SESSION_TTL_DAYS = max(1, int(os.getenv("PMW_SESSION_DAYS", "7")))
 # "auto" = pakai AI bila API key ada, jika tidak pakai mode heuristik (demo).
 ENGINE = os.getenv("PMW_ENGINE", "auto").lower()
 
+# Supabase (opsional — bila DATABASE_URL kosong, otomatis pakai SQLite lokal)
+DATABASE_URL = (os.getenv("DATABASE_URL") or os.getenv("SUPABASE_DB_URL") or "").strip()
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+SUPABASE_STORAGE_BUCKET = os.getenv("SUPABASE_STORAGE_BUCKET", "proposals").strip() or "proposals"
+
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def use_postgres() -> bool:
+    return bool(DATABASE_URL)
+
+
+def use_supabase_storage() -> bool:
+    return bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)
 
 
 def provider() -> str | None:

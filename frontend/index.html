@@ -4,29 +4,40 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Screening Proposal PMW — UPAPKK</title>
-  <meta name="description" content="Agen AI untuk menyaring proposal Program Mahasiswa Wirausaha (PMW) per bidang.">
+  <meta name="description" content="Screening proposal Program Mahasiswa Wirausaha (PMW).">
   <link rel="icon" type="image/png" href="/assets/favicon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+  <script src="/theme-init.js?v=1"></script>
+  <link rel="stylesheet" href="/styles.css?v=17">
 </head>
 <body>
   <a class="skip" href="#main">Lewati ke konten</a>
-  <div class="shell">
+  <div id="authScreen" class="auth-screen" hidden></div>
+  <div class="shell" id="shell" hidden>
     <aside class="rail" id="rail" aria-label="Navigasi utama"></aside>
+    <div class="scrim" id="scrim" hidden></div>
     <div class="stage">
       <header class="topbar" id="topbar">
-        <button class="menu-btn" id="menuBtn" aria-label="Buka menu" aria-expanded="false"><span></span><span></span><span></span></button>
-        <img src="/assets/logo-upnvjt.png" alt="" width="28" height="28">
+        <button class="menu-btn" id="menuBtn" type="button" aria-label="Buka menu" aria-expanded="false" aria-controls="rail">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+          </svg>
+        </button>
         <div class="topbar-title">Screening PMW</div>
+        <button class="btn sm" id="topChatBtn" type="button" aria-label="Buka Asisten AI">Asisten AI</button>
+        <button class="btn sm theme-btn" id="themeBtn" data-theme-toggle type="button" aria-label="Aktifkan mode gelap" aria-pressed="false"></button>
       </header>
       <div id="engineBanner"></div>
       <main id="main" tabindex="-1"></main>
     </div>
   </div>
+  <aside class="chat-drawer" id="chatDrawer" aria-label="Asisten AI" hidden></aside>
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
   <dialog id="dlg"></dialog>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=15"></script>
 </body>
 </html>

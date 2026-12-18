@@ -4,15 +4,82 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+/* Gaya teks halaman: “&” jadi “dan”, koma dinormalisasi (spasi setelah koma). */
+const t = (s) => String(s ?? "").replace(/\s*&\s*/g, " dan ").replace(/\s*,\s*/g, ", ");
 const nf = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 });
 const fmt = (n) => (n == null ? "–" : nf.format(n));
 const fdate = (s) => { try { return new Date(s).toLocaleString("id-ID", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }); } catch { return s; } };
 
-const VERDICT_ORDER = ["layak", "pertimbangkan", "verifikasi", "tidak_layak", "diskualifikasi", "gagal"];
-const ACCENTS = { makanan_minuman: "#c9a227", jasa_perdagangan: "#3a9d9a", teknologi_inovatif: "#3f7cac", industri_kreatif: "#7bae7f", industri_budidaya: "#8f6bd1" };
+const SHORT_FOCUS = {
+  makanan_minuman: "Legalitas pangan, harga jual, dan rasa produk.",
+  jasa_perdagangan: "Model layanan, margin, dan bukti permintaan.",
+  teknologi_inovatif: "Kesiapan produk, teknologi, dan tim.",
+  industri_kreatif: "Orisinalitas desain, merek, dan harga jual.",
+  industri_budidaya: "Siklus budidaya, risiko, dan hasil panen.",
+};
+const SHORT_CRIT = {
+  deskripsi: "Deskripsi",
+  produk: "Produk",
+  pasar: "Pasar",
+  keuangan: "Keuangan",
+  pengembangan: "Pengembangan",
+};
+
 let META = null;
+let AUTH = { user: null, hasUsers: false };
 let pollTimer = null;
 let ui = { filter: "semua", files: [] };
+let chatState = { open: false, busy: false, messages: [], ctx: {}, ctxLabel: "Umum" };
+const isAdmin = () => AUTH.user?.role === "admin";
+
+const THEME_KEY = "pmw-theme";
+const ICON_MOON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+const ICON_SUN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
+
+function getTheme() {
+  if (document.documentElement.dataset.theme === "dark") return "dark";
+  if (document.documentElement.dataset.theme === "light") return "light";
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "dark" || saved === "light") return saved;
+  } catch {}
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function syncThemeButtons() {
+  const dark = getTheme() === "dark";
+  $$("[data-theme-toggle]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(dark));
+    btn.setAttribute("aria-label", dark ? "Aktifkan mode terang" : "Aktifkan mode gelap");
+    btn.title = dark ? "Beralih ke mode terang" : "Beralih ke mode gelap";
+    btn.innerHTML = dark ? `${ICON_SUN}<span>Terang</span>` : `${ICON_MOON}<span>Gelap</span>`;
+  });
+}
+
+function applyTheme(theme, persist = false) {
+  const dark = theme === "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, dark ? "dark" : "light"); } catch {}
+  }
+  syncThemeButtons();
+}
+
+function initTheme() {
+  applyTheme(getTheme(), false);
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-theme-toggle]")) {
+      applyTheme(getTheme() === "dark" ? "light" : "dark", true);
+    }
+  });
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
+    try {
+      if (!localStorage.getItem(THEME_KEY)) applyTheme(e.matches ? "dark" : "light", false);
+    } catch {}
+  });
+}
+
+const notice = (level, html) => `<div class="notice ${level}"><div>${html}</div></div>`;
 
 /* ------------------------------------------------------------------ API */
 async function api(path, opts = {}) {
@@ -20,6 +87,11 @@ async function api(path, opts = {}) {
   if (!res.ok) {
     let msg = `Permintaan gagal (${res.status})`;
     try { const j = await res.json(); if (j.detail) msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch {}
+    if (res.status === 401 && !path.startsWith("/auth/")) {
+      AUTH.user = null;
+      toggleChat(false);
+      showAuthScreen("login", { level: "warn", text: "Sesi Anda telah berakhir. Silakan masuk kembali." });
+    }
     throw new Error(msg);
   }
   return res.headers.get("content-type")?.includes("json") ? res.json() : res;
@@ -27,65 +99,367 @@ async function api(path, opts = {}) {
 const jpost = (path, body, method = "POST") => api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 function toast(msg, err = false) {
-  const t = document.createElement("div");
-  t.className = "toast" + (err ? " err" : "");
-  t.textContent = msg;
-  $("#toasts").append(t);
-  setTimeout(() => t.remove(), err ? 7000 : 3800);
+  const el = document.createElement("div");
+  el.className = "toast" + (err ? " err" : "");
+  el.textContent = msg;
+  $("#toasts").append(el);
+  setTimeout(() => el.remove(), err ? 7000 : 3800);
 }
 
 function confirmDialog(title, text, okLabel = "Hapus") {
   return new Promise((resolve) => {
     const d = $("#dlg");
     d.innerHTML = `<h3>${esc(title)}</h3><p>${esc(text)}</p>
-      <div class="actions"><button class="btn ghost" value="no">Batal</button><button class="btn danger" value="yes">${esc(okLabel)}</button></div>`;
+      <div class="actions"><button class="btn" value="no">Batal</button><button class="btn danger" value="yes">${esc(okLabel)}</button></div>`;
     d.onclose = () => resolve(d.returnValue === "yes");
     $$("button", d).forEach((b) => b.addEventListener("click", () => d.close(b.value)));
     d.returnValue = "no";
     d.showModal();
+    $("button[value=no]", d).focus();
   });
 }
 
 /* ------------------------------------------------------------------ helpers tampilan */
-const catLabel = (k) => META.categories.find((c) => c.key === k)?.label || k;
+const catLabel = (k) => t(META.categories.find((c) => c.key === k)?.label || k);
 const verdictLabel = (v) => META.verdicts[v] || v;
-const critColor = (k) => META.criteria.find((c) => c.key === k)?.color || "#888";
-const labelOf = (k) => META.criteria.find((c) => c.key === k)?.label || k;
-const badge = (v, extra = "") => `<span class="badge v-${esc(v)}">${esc(verdictLabel(v))}</span>${extra}`;
+const badge = (v) => `<span class="badge v-${esc(v)}">${esc(verdictLabel(v))}</span>`;
 const totalWinners = () => META.batches.reduce((a, b) => a + b.jumlah, 0);
+const crumbs = (...parts) => `<nav class="crumbs" aria-label="Lokasi">${parts.map((p) => (Array.isArray(p) ? `<a href="${p[1]}">${esc(p[0])}</a>` : `<span>${esc(p)}</span>`)).join(`<span class="sep">/</span>`)}</nav>`;
 
-function segBar(kriteria, large = false) {
-  return `<div class="seg${large ? " lg" : ""}" role="img" aria-label="${esc(kriteria.map((c) => `${labelOf(c.key)} ${fmt(c.skor)} dari ${c.max}`).join(", "))}">${kriteria
-    .map((c) => `<i style="flex:${c.max};--c:${critColor(c.key)}" title="${esc(labelOf(c.key))}: ${fmt(c.skor)}/${c.max}"><b style="width:${Math.min(100, (c.skor / c.max) * 100)}%"></b></i>`)
-    .join("")}</div>`;
+function shortWarn(text) {
+  const clean = t(text).replace(/\s+/g, " ").trim();
+  return clean.length > 96 ? clean.slice(0, 95).trimEnd() + "…" : clean;
 }
-function legend() { return `<div class="seg-legend">${META.criteria.map((c) => `<span style="--c:${c.color}">${esc(c.label)} (${c.max})</span>`).join("")}</div>`; }
-function setMain(html) { $("#main").innerHTML = html; window.scrollTo({ top: 0 }); }
+
+/* keep=true: pertahankan posisi gulir (dipakai saat polling / ganti filter) */
+function setMain(html, keep = false) {
+  const y = window.scrollY;
+  $("#main").innerHTML = html;
+  enhanceSelects($("#main"));
+  enhancePasswords($("#main"));
+  window.scrollTo({ top: keep ? y : 0 });
+}
+
+/* ---------- toggle lihat kata sandi ---------- */
+const ICON_EYE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const ICON_EYE_OFF = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+
+function enhancePasswords(root = document) {
+  $$('input[type="password"]:not([data-pw-ready])', root).forEach((inp) => {
+    inp.dataset.pwReady = "1";
+    const wrap = document.createElement("div");
+    wrap.className = "pw-wrap";
+    inp.parentNode.insertBefore(wrap, inp);
+    wrap.append(inp);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pw-eye";
+    btn.setAttribute("aria-label", "Tampilkan kata sandi");
+    btn.setAttribute("aria-pressed", "false");
+    btn.title = "Tampilkan kata sandi";
+    btn.innerHTML = ICON_EYE;
+    wrap.append(btn);
+
+    btn.addEventListener("click", () => {
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      btn.innerHTML = show ? ICON_EYE_OFF : ICON_EYE;
+      btn.setAttribute("aria-pressed", String(show));
+      btn.setAttribute("aria-label", show ? "Sembunyikan kata sandi" : "Tampilkan kata sandi");
+      btn.title = show ? "Sembunyikan kata sandi" : "Tampilkan kata sandi";
+    });
+  });
+}
+
+/* ---------- custom dropdown ---------- */
+const ICON_CHEV = `<svg class="cselect-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
+const ICON_CHECK = `<svg class="cselect-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+
+function closeAllSelects(except = null) {
+  $$(".cselect.open").forEach((w) => {
+    if (w === except) return;
+    w.classList.remove("open", "up");
+    $(".cselect-menu", w).hidden = true;
+    $(".cselect-btn", w).setAttribute("aria-expanded", "false");
+  });
+}
+
+function enhanceSelects(root = document) {
+  $$("select:not(.cselect-native)", root).forEach((sel) => {
+    const wrap = document.createElement("div");
+    wrap.className = "cselect";
+    sel.parentNode.insertBefore(wrap, sel);
+    sel.classList.add("cselect-native");
+    sel.tabIndex = -1;
+    wrap.append(sel);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cselect-btn";
+    btn.setAttribute("aria-haspopup", "listbox");
+    btn.setAttribute("aria-expanded", "false");
+    if (sel.getAttribute("aria-label")) btn.setAttribute("aria-label", sel.getAttribute("aria-label"));
+    btn.innerHTML = `<span class="cselect-label"></span>${ICON_CHEV}`;
+
+    const menu = document.createElement("div");
+    menu.className = "cselect-menu";
+    menu.setAttribute("role", "listbox");
+    menu.hidden = true;
+
+    wrap.append(btn, menu);
+
+    const sync = () => {
+      const cur = sel.options[sel.selectedIndex] || sel.options[0];
+      $(".cselect-label", btn).textContent = cur ? cur.textContent : "";
+      menu.innerHTML = [...sel.options].map((o, i) =>
+        `<button type="button" class="cselect-opt" role="option" data-idx="${i}" aria-selected="${i === sel.selectedIndex}"><span>${esc(o.textContent)}</span>${ICON_CHECK}</button>`
+      ).join("");
+      $$(".cselect-opt", menu).forEach((opt) => {
+        opt.addEventListener("click", () => {
+          const idx = +opt.dataset.idx;
+          const changed = sel.selectedIndex !== idx;
+          sel.selectedIndex = idx;
+          sync();
+          closeAllSelects();
+          btn.focus();
+          if (changed) sel.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      });
+    };
+    sync();
+
+    const openMenu = () => {
+      closeAllSelects(wrap);
+      const rect = btn.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      wrap.classList.toggle("up", spaceBelow < 220 && rect.top > spaceBelow);
+      wrap.classList.add("open");
+      menu.hidden = false;
+      btn.setAttribute("aria-expanded", "true");
+      const active = $(".cselect-opt[aria-selected='true']", menu) || $(".cselect-opt", menu);
+      active?.scrollIntoView({ block: "nearest" });
+    };
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (wrap.classList.contains("open")) closeAllSelects();
+      else openMenu();
+    });
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!wrap.classList.contains("open")) openMenu();
+        const opts = $$(".cselect-opt", menu);
+        const cur = Math.max(0, sel.selectedIndex);
+        opts[cur]?.focus();
+      }
+    });
+    menu.addEventListener("keydown", (e) => {
+      const opts = $$(".cselect-opt", menu);
+      const idx = opts.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") { e.preventDefault(); opts[(idx + 1) % opts.length]?.focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); opts[(idx - 1 + opts.length) % opts.length]?.focus(); }
+      else if (e.key === "Escape") { e.preventDefault(); closeAllSelects(); btn.focus(); }
+      else if (e.key === "Tab") { closeAllSelects(); }
+    });
+    sel.addEventListener("change", sync);
+  });
+}
 function stopPoll() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } }
-const WAVE = `<svg class="wave" viewBox="0 0 1200 26" preserveAspectRatio="none" aria-hidden="true"><path d="M0 26V14C150 -2 300 -2 450 10s300 18 450 6 220-12 300-6v12z" fill="none"/></svg>`;
-const ARROW = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>`;
+function pagerHtml(page, per, n, attr, always = false) {
+  const totalPages = Math.max(1, Math.ceil(n / per));
+  if (!n || (!always && n <= per)) return "";
+  return `<div class="pager"><span>Menampilkan ${(page - 1) * per + 1}–${Math.min(page * per, n)} dari ${n}</span><div class="pages">
+    <button class="btn sm" ${attr}="${page - 1}" ${page <= 1 ? "disabled" : ""}>Sebelumnya</button><span>${page} / ${totalPages}</span>
+    <button class="btn sm" ${attr}="${page + 1}" ${page >= totalPages ? "disabled" : ""}>Berikutnya</button></div></div>`;
+}
+
+/* ------------------------------------------------------------------ autentikasi */
+function showAuthScreen(tab = "login", banner = null) {
+  stopPoll();
+  toggleChat(false);
+  $("#shell").hidden = true;
+  const el = $("#authScreen");
+  el.hidden = false;
+  const setup = !AUTH.hasUsers;
+  const mode = setup ? "register" : tab;
+  el.innerHTML = `
+    <div class="auth-theme-bar">
+      <button class="btn sm theme-btn" data-theme-toggle type="button"></button>
+    </div>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="/assets/logo-upnvjt.png" alt="Logo UPN Veteran Jawa Timur">
+        <div><h1>Screening Proposal PMW</h1><p>UPAPKK</p></div>
+      </div>
+      ${setup
+        ? notice("info", "<b>Pengaturan awal:</b> Belum ada akun terdaftar. Akun pertama yang dibuat otomatis menjadi <b>Admin</b>.")
+        : `<div class="auth-tabs" role="tablist">
+            <button class="auth-tab" type="button" role="tab" data-atab="login" aria-selected="${mode === "login"}">Masuk</button>
+            <button class="auth-tab" type="button" role="tab" data-atab="register" aria-selected="${mode === "register"}">Daftar</button>
+          </div>`}
+      ${banner ? notice(banner.level || "info", esc(banner.text)) : ""}
+      <div id="authErr"></div>
+      ${mode === "login" ? `
+        <form id="loginForm" novalidate>
+          <div class="field"><label for="au">Username atau Email</label><input id="au" type="text" autocomplete="username" required placeholder="Contoh: admin atau nama@kampus.ac.id"></div>
+          <div class="field"><label for="ap">Kata sandi</label><input id="ap" type="password" autocomplete="current-password" required placeholder="Masukkan kata sandi"></div>
+          <button class="btn primary auth-submit" id="authBtn" type="submit">Masuk</button>
+        </form>
+      ` : `
+        ${!setup ? notice("warn", "Pendaftar baru berstatus <b>Reviewer</b> dan harus disetujui <b>Admin</b> terlebih dahulu sebelum dapat masuk.") : ""}
+        <form id="regForm" novalidate>
+          <div class="field"><label for="rn">Nama lengkap</label><input id="rn" type="text" autocomplete="name" required placeholder="Nama panitia / staf"></div>
+          <div class="field"><label for="ru">Username</label><input id="ru" type="text" autocomplete="username" required placeholder="huruf kecil, angka, titik, atau _"></div>
+          <div class="field"><label for="re">Email</label><input id="re" type="email" autocomplete="email" required placeholder="nama@kampus.ac.id"></div>
+          <div class="field"><label for="rp">Kata sandi</label><input id="rp" type="password" autocomplete="new-password" required placeholder="Minimal 8 karakter"></div>
+          <div class="field"><label for="rp2">Ulangi kata sandi</label><input id="rp2" type="password" autocomplete="new-password" required placeholder="Ketik ulang kata sandi"></div>
+          <button class="btn primary auth-submit" id="authBtn" type="submit">${setup ? "Buat akun Admin" : "Daftar akun"}</button>
+        </form>
+      `}
+    </div>`;
+  syncThemeButtons();
+  enhancePasswords(el);
+  $$("[data-atab]", el).forEach((b) => b.addEventListener("click", () => showAuthScreen(b.dataset.atab)));
+
+  const showErr = (msg) => { $("#authErr").innerHTML = msg ? notice("danger", esc(msg)) : ""; };
+
+  $("#loginForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showErr("");
+    const username = $("#au").value.trim();
+    const password = $("#ap").value;
+    if (!username || !password) { showErr("Username dan kata sandi wajib diisi."); return; }
+    const btn = $("#authBtn");
+    btn.disabled = true; btn.innerHTML = `<span class="spin"></span>Memeriksa…`;
+    try {
+      const res = await jpost("/auth/login", { username, password });
+      AUTH.user = res.user;
+      AUTH.hasUsers = true;
+      $("#authScreen").hidden = true;
+      $("#shell").hidden = false;
+      await route();
+    } catch (er) {
+      showErr(er.message);
+      btn.disabled = false; btn.textContent = "Masuk";
+    }
+  });
+
+  $("#regForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showErr("");
+    const full_name = $("#rn").value.trim();
+    const username = $("#ru").value.trim();
+    const email = $("#re").value.trim();
+    const password = $("#rp").value;
+    const password2 = $("#rp2").value;
+    if (!full_name || !username || !email || !password) { showErr("Semua kolom wajib diisi."); return; }
+    if (password.length < 8) { showErr("Kata sandi minimal 8 karakter."); return; }
+    if (password !== password2) { showErr("Konfirmasi kata sandi tidak cocok."); return; }
+    const btn = $("#authBtn");
+    btn.disabled = true; btn.innerHTML = `<span class="spin"></span>Mendaftarkan…`;
+    try {
+      const res = await jpost("/auth/register", { username, email, full_name, password });
+      AUTH.hasUsers = true;
+      if (res.auto_login) {
+        AUTH.user = res.user;
+        $("#authScreen").hidden = true;
+        $("#shell").hidden = false;
+        toast(res.message || "Akun Admin berhasil dibuat.");
+        await route();
+      } else {
+        showAuthScreen("login", { level: "info", text: res.message });
+      }
+    } catch (er) {
+      showErr(er.message);
+      btn.disabled = false; btn.textContent = setup ? "Buat akun Admin" : "Daftar akun";
+    }
+  });
+}
+
+async function logout() {
+  try { await jpost("/auth/logout", {}); } catch {}
+  AUTH.user = null;
+  META = null;
+  chatState.messages = [];
+  showAuthScreen("login", { level: "info", text: "Anda telah keluar." });
+}
+
+function dialogChangePassword() {
+  const d = $("#dlg");
+  d.innerHTML = `<h3>Ganti kata sandi</h3>
+    <div class="field"><label for="cp_cur">Kata sandi saat ini</label><input id="cp_cur" type="password" autocomplete="current-password"></div>
+    <div class="field"><label for="cp_new">Kata sandi baru</label><input id="cp_new" type="password" autocomplete="new-password" placeholder="Minimal 8 karakter"></div>
+    <div class="field"><label for="cp_new2">Ulangi kata sandi baru</label><input id="cp_new2" type="password" autocomplete="new-password"></div>
+    <div class="actions"><button class="btn" id="cpx">Batal</button><button class="btn primary" id="cpo">Simpan</button></div>`;
+  enhancePasswords(d);
+  d.showModal();
+  $("#cpx").onclick = () => d.close();
+  $("#cpo").onclick = async () => {
+    const cur = $("#cp_cur").value, nw = $("#cp_new").value, nw2 = $("#cp_new2").value;
+    if (!cur || !nw) { toast("Isi semua kolom kata sandi.", true); return; }
+    if (nw.length < 8) { toast("Kata sandi baru minimal 8 karakter.", true); return; }
+    if (nw !== nw2) { toast("Konfirmasi kata sandi tidak cocok.", true); return; }
+    try {
+      await jpost("/auth/change-password", { current_password: cur, new_password: nw });
+      d.close(); toast("Kata sandi berhasil diperbarui.");
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+async function boot() {
+  try {
+    const me = await api("/auth/me");
+    AUTH.hasUsers = !!me.has_users;
+    if (me.authenticated && me.user) {
+      AUTH.user = me.user;
+      $("#authScreen").hidden = true;
+      $("#shell").hidden = false;
+      await route();
+    } else {
+      AUTH.user = null;
+      showAuthScreen("login");
+    }
+  } catch (e) {
+    showAuthScreen("login", { level: "danger", text: e.message });
+  }
+}
 
 /* ------------------------------------------------------------------ rail */
 function renderRail(route) {
-  const demo = META.engine.mode !== "ai";
-  const prov = META.engine.provider === "gemini" ? "Gemini" : "Claude";
+  const cur = (on) => (on ? 'aria-current="page"' : "");
+  const u = AUTH.user;
+  const admin = isAdmin();
+  const pending = META?.pending_users || 0;
   $("#rail").innerHTML = `
     <div class="brand">
       <img src="/assets/logo-upnvjt.png" alt="Logo UPN Veteran Jawa Timur">
-      <div><b>Screening PMW</b><span>UPAPKK · UPN “Veteran” Jawa Timur</span></div>
+      <div><b>Screening PMW</b><span>UPAPKK</span></div>
     </div>
-    <a class="nav" href="#/" ${route.name === "home" ? 'aria-current="page"' : ""}>Beranda</a>
-    <div class="rail-label">Pilih bidang</div>
-    ${META.categories.map((c) => `<a class="nav" style="--accent:${ACCENTS[c.key]}" href="#/b/${c.key}" ${route.cat === c.key ? 'aria-current="page"' : ""}><span>${esc(c.label)}</span><span class="n">${c.screenings}</span></a>`).join("")}
-    <div class="rail-label">Data & aturan</div>
-    <a class="nav" href="#/pemenang" ${route.name === "pemenang" ? 'aria-current="page"' : ""}>Penerima dana sebelumnya</a>
-    <a class="nav" href="#/pengaturan" ${route.name === "pengaturan" ? 'aria-current="page"' : ""}>Pengaturan & rubrik</a>
-    <div class="rail-foot"><span class="engine-dot ${demo ? "demo" : ""}"></span>${demo ? "Mode demo (tanpa AI)" : `${prov} aktif · ${esc(META.engine.model)}`}</div>`;
-  $("#engineBanner").innerHTML = demo
-    ? `<div class="notice warn"><b>Mode demo.</b><span>Penilaian memakai aturan kata kunci, bukan AI, dan belum boleh dijadikan dasar keputusan. Isi <code>GEMINI_API_KEY</code> di file <code>.env</code> lalu mulai ulang server.</span></div>`
-    : "";
+    <nav aria-label="Menu">
+      <a class="nav" href="#/" ${cur(route.name === "home")}>Beranda</a>
+      <div class="nav-label">Bidang</div>
+      ${META.categories.map((c) => `<a class="nav" href="#/b/${c.key}" ${cur(route.cat === c.key)}><span>${esc(t(c.label))}</span><span class="n" title="${c.screenings} sesi">${c.screenings}</span></a>`).join("")}
+      <div class="nav-label">Data</div>
+      <a class="nav" href="#/pemenang" ${cur(route.name === "pemenang")}><span>Penerima dana</span><span class="n">${totalWinners()}</span></a>
+      ${admin ? `
+        <a class="nav" href="#/pengaturan" ${cur(route.name === "pengaturan")}>Pengaturan</a>
+        <a class="nav" href="#/pengguna" ${cur(route.name === "pengguna")}><span>Pengguna</span>${pending ? `<span class="nav-pending" title="${pending} menunggu persetujuan">${pending}</span>` : ""}</a>
+      ` : ""}
+      <div class="nav-label">Akun</div>
+      <a class="nav" href="#/profil" ${cur(route.name === "profil")}><span>Profil</span><span class="n">${u?.role === "admin" ? "Admin" : "Reviewer"}</span></a>
+    </nav>
+    <div class="rail-foot">
+      <button class="rail-chat" id="openChat" type="button" aria-expanded="${chatState.open}">Asisten AI</button>
+    </div>`;
+  $("#engineBanner").innerHTML = "";
+  $("#openChat").addEventListener("click", () => { setMenu(false); toggleChat(); });
 }
-async function refreshMeta() { META = await api("/meta"); }
+async function refreshMeta() {
+  META = await api("/meta");
+  if (META.user) AUTH.user = META.user;
+}
 
 /* ------------------------------------------------------------------ router */
 function parseRoute() {
@@ -96,28 +470,55 @@ function parseRoute() {
   if (p[0] === "p" && p[1]) return { name: "proposal", id: +p[1] };
   if (p[0] === "pemenang") return { name: "pemenang" };
   if (p[0] === "pengaturan") return { name: "pengaturan" };
+  if (p[0] === "pengguna") return { name: "pengguna" };
+  if (p[0] === "profil") return { name: "profil" };
   return { name: "home" };
 }
+function setMenu(open) {
+  document.body.classList.toggle("menu-open", open);
+  $("#scrim").hidden = !open;
+  $("#menuBtn").setAttribute("aria-expanded", open);
+}
 async function route() {
+  if (!AUTH.user) return;
   stopPoll();
-  document.body.classList.remove("menu-open");
+  setMenu(false);
   const r = parseRoute();
   try {
     await refreshMeta();
+    if ((r.name === "pengaturan" || r.name === "pengguna") && !isAdmin()) {
+      toast("Halaman ini khusus Admin.", true);
+      location.hash = "#/";
+      return;
+    }
     if (r.name === "bidang" && !META.categories.some((c) => c.key === r.cat)) { location.hash = "#/"; return; }
     let cat = r.cat;
     if (r.name === "screening") { const s = await api(`/screenings/${r.id}`); cat = s.category; r._pre = s; }
     renderRail({ ...r, cat });
-    const views = { home: viewHome, bidang: viewBidang, screening: viewScreening, proposal: viewProposal, pemenang: viewPemenang, pengaturan: viewPengaturan };
+    const views = { home: viewHome, bidang: viewBidang, screening: viewScreening, proposal: viewProposal, pemenang: viewPemenang, pengaturan: viewPengaturan, pengguna: viewPengguna, profil: viewProfil };
     await views[r.name](r);
   } catch (e) {
-    setMain(`<div class="empty"><b>Terjadi masalah</b>${esc(e.message)}<p style="margin-top:14px"><a class="btn ghost" href="#/">Kembali ke beranda</a></p></div>`);
+    if (!AUTH.user) return;
+    setMain(`<div class="panel empty"><b>Terjadi masalah</b>${esc(e.message)}<div><a class="btn" href="#/">Kembali ke beranda</a></div></div>`);
   }
 }
 window.addEventListener("hashchange", route);
 window.addEventListener("DOMContentLoaded", () => {
-  $("#menuBtn").addEventListener("click", () => { const o = document.body.classList.toggle("menu-open"); $("#menuBtn").setAttribute("aria-expanded", o); });
-  route();
+  initTheme();
+  $("#menuBtn").addEventListener("click", () => setMenu(!document.body.classList.contains("menu-open")));
+  $("#topChatBtn")?.addEventListener("click", () => toggleChat());
+  $("#scrim").addEventListener("click", () => setMenu(false));
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".cselect")) closeAllSelects();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if ($(".cselect.open")) closeAllSelects();
+      else if (chatState.open) toggleChat(false);
+      else if (document.body.classList.contains("menu-open")) setMenu(false);
+    }
+  });
+  boot();
 });
 function bindRowLinks() {
   $$("tr.click").forEach((tr) => {
@@ -129,52 +530,32 @@ function bindRowLinks() {
 
 /* ------------------------------------------------------------------ Beranda */
 async function viewHome() {
-  const [list, audit] = await Promise.all([api("/screenings"), api("/winners/audit")]);
-  setMain(`
-    <section class="hero" aria-labelledby="hero-h">
-      <div class="hero-photo" style="background-image:url('/assets/twin-tower.jpg')" role="img" aria-label="Gedung kampus UPN Veteran Jawa Timur"></div>
-      <div class="hero-dots"></div>
-      <div class="hero-text">
-        <div class="eyebrow"><img src="/assets/logo-upnvjt.png" alt="">UPAPKK · Program Mahasiswa Wirausaha</div>
+  const audit = await api("/winners/audit");
+  const focusOf = (c) => SHORT_FOCUS[c.key] || t(c.focus);
+
+  setMain(`<div class="home">
+    <section class="intro" aria-labelledby="hero-h">
+      <div class="intro-text">
         <h1 id="hero-h">Screening proposal PMW</h1>
-        <p>Unggah proposal PDF dari peserta, lalu terima peringkat lengkap dengan alasan, pemeriksaan riwayat penerima dana, dan verifikasi hitungan keuangan.</p>
-        <div class="hero-steps"><span><i>1</i>Pilih bidang</span><span><i>2</i>Unggah PDF</span><span><i>3</i>Tinjau hasil</span></div>
+        <p>Unggah proposal PDF, terima peringkat dan alasannya.</p>
+        <ol class="steps" aria-label="Tiga langkah screening"><li><b>1</b>Pilih bidang</li><li><b>2</b>Unggah PDF</li><li><b>3</b>Tinjau hasil</li></ol>
+      </div>
+      <img class="intro-photo" src="/assets/twin-tower.jpg" alt="Gedung kampus UPN Veteran Jawa Timur">
+    </section>
+    ${audit.ganda.length ? `<div class="warns">${notice("danger", `<b>${audit.ganda.length} peserta lolos di lebih dari satu batch.</b> <a href="#/pemenang">Periksa datanya</a>`)}</div>` : ""}
+    <section id="bidang" aria-labelledby="pick-h">
+      <div class="sec-head"><h2 id="pick-h">Pilih bidang</h2><span class="muted small">${META.categories.length} bidang</span></div>
+      <div class="bidang-list">
+        ${META.categories.map((c) => `
+          <a class="bidang-row" href="#/b/${c.key}">
+            <div><h3>${esc(t(c.label))}</h3><p class="focus">${esc(focusOf(c))}</p></div>
+            <div class="count"><b>${c.screenings}</b>sesi</div>
+          </a>`).join("")}
       </div>
     </section>
-    ${audit.ganda.length ? `<div class="notice danger" style="margin-bottom:22px"><div><b>${audit.ganda.length} peserta tercatat lolos di lebih dari satu batch.</b>
-      Periksa data penerima dana sebelumnya. <a href="#/pemenang">Lihat rinciannya</a></div></div>` : ""}
-    <h2 class="sec" style="margin-top:6px">Pilih bidang</h2>
-    <div class="bidang-list">
-      ${META.categories.map((c) => `
-        <a class="bidang-row" style="--accent:${ACCENTS[c.key]}" href="#/b/${c.key}">
-          <span class="bar"></span>
-          <div><h3>${esc(c.label)}</h3><p>${esc(c.focus.replace(/^Perhatikan: /, "Fokus penilaian: "))}</p></div>
-          <div class="count"><b>${c.screenings}</b>sesi screening</div>
-          <span class="go">${ARROW}</span>
-        </a>`).join("")}
-    </div>
-    <div class="grid-2" style="margin-top:10px">
-      <div>
-        <h2 class="sec">Sesi terakhir</h2>
-        ${list.length ? `<div class="panel flush table-wrap"><table><thead><tr><th>Sesi</th><th>Bidang</th><th>Proposal</th><th>Layak</th></tr></thead><tbody>
-          ${list.slice(0, 8).map((s) => `<tr class="click" tabindex="0" data-href="#/s/${s.id}"><td><div class="cell-title">${esc(s.title)}</div><div class="cell-sub">${fdate(s.created_at)}</div></td>
-            <td>${esc(catLabel(s.category))}</td><td class="num">${s.done ?? 0}/${s.total}</td><td class="num">${s.layak ?? 0}</td></tr>`).join("")}
-        </tbody></table></div>` : `<div class="panel empty"><b>Belum ada sesi</b>Pilih salah satu bidang di atas untuk memulai screening pertama.</div>`}
-      </div>
-      <div>
-        <h2 class="sec">Basis data penerima dana</h2>
-        <div class="panel deco">
-          <div class="campus">
-            <img src="/assets/gerbang-kampus.jpg" alt="Gerbang kampus UPN Veteran Jawa Timur" width="156" height="112">
-            <div><p><b class="num" style="font-size:30px;letter-spacing:-.03em">${totalWinners()}</b> penerima dana tercatat dari ${META.batches.length} batch.</p>
-              <p class="muted small" style="margin-top:4px">${META.batches.map((b) => `${esc(b.name)}: ${b.jumlah}`).join(" · ")}</p></div>
-          </div>
-          <p class="small" style="margin-top:16px">Setiap proposal otomatis dicocokkan dengan NPM dan nama ketua serta anggota, juga kemiripan ide usaha. Perbarui data ini setiap kali batch baru diumumkan.</p>
-          <p style="margin-top:14px"><a class="btn ghost sm" href="#/pemenang">Kelola data</a></p>
-        </div>
-      </div>
-    </div>`);
-  bindRowLinks();
+  </div>`);
+
+  setChatContext({}, "Umum");
 }
 
 /* ------------------------------------------------------------------ Bidang: unggah + riwayat */
@@ -182,50 +563,92 @@ async function viewBidang(r) {
   const cat = META.categories.find((c) => c.key === r.cat);
   const list = await api(`/screenings?category=${encodeURIComponent(r.cat)}`);
   ui.files = [];
+  if (ui.bidangCat !== r.cat) { ui.bidangCat = r.cat; ui.bidangPage = 1; }
+  const per = 5;
+  const totalPages = Math.max(1, Math.ceil(list.length / per));
+  ui.bidangPage = Math.min(Math.max(1, ui.bidangPage || 1), totalPages);
+  const page = ui.bidangPage;
+  const slice = list.slice((page - 1) * per, page * per);
+
   const quota = META.settings.quota?.[r.cat];
+  const shortFocus = SHORT_FOCUS[r.cat] || t(cat.focus);
   setMain(`
-    <section class="band">
-      <div class="band-photo" style="background-image:url('/assets/twin-tower.jpg')"></div>
-      <div class="crumbs"><a href="#/">Beranda</a> / Bidang</div>
-      <h1>${esc(cat.label)}</h1>
-      <p>${esc(cat.focus)}</p>
-    </section>
-    <div class="grid-2">
-      <section class="panel deco" aria-labelledby="up-h">
-        <h2 id="up-h" class="sub-h" style="font-size:18px;margin-bottom:14px">Mulai screening baru</h2>
-        <div class="field"><label for="ttl">Nama sesi <span class="muted">(opsional)</span></label>
-          <input id="ttl" type="text" placeholder="Contoh: PMW 2026 Batch 1 — ${esc(cat.label)}"></div>
-        <div class="drop" id="drop" tabindex="0" role="button" aria-label="Pilih file proposal PDF">
-          <svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="#14213d" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4H11a3 3 0 0 0-3 3v26a3 3 0 0 0 3 3h18a3 3 0 0 0 3-3V13z"/><path d="M23 4v9h9"/><path d="M20 30V19M15.5 23.5 20 19l4.5 4.5" stroke="#c9a227"/></svg>
-          <strong>Tarik proposal PDF ke sini</strong>
-          <p>atau klik untuk memilih file. Bisa banyak sekaligus (maks. ${META.limits?.mb ?? 30} MB per file).</p>
-          <input id="pick" type="file" accept="application/pdf,.pdf" multiple hidden>
+    ${crumbs(["Beranda", "#/"], "Bidang")}
+    <div class="page-head"><div><h1>${esc(t(cat.label))}</h1>
+      <div class="meta"><span>${esc(shortFocus)}</span>${quota ? `<span>Kuota <b>${quota}</b> proposal</span>` : ""}</div></div></div>
+    <div class="grid-2-eq">
+      <section class="panel" aria-labelledby="up-h">
+        <h2 id="up-h" class="panel-title">Screening baru</h2>
+        <div class="field">
+          <label for="ttl">Nama sesi <span class="opt">(opsional)</span></label>
+          <input id="ttl" type="text" placeholder="Contoh: PMW 2026 Batch 1">
         </div>
-        <ul class="filelist" id="flist"></ul>
-        <div style="display:flex;gap:10px;align-items:center;margin-top:16px;flex-wrap:wrap">
-          <button class="btn gold" id="go" disabled>Mulai screening</button>
-          <span class="muted small" id="gohint">Belum ada file dipilih.</span>
+        <div class="field">
+          <label id="drop-l">Proposal PDF</label>
+          <div class="drop" id="drop" tabindex="0" role="button" aria-labelledby="drop-l" aria-describedby="drop-d">
+            <strong>Tarik file PDF ke sini atau klik untuk memilih</strong>
+            <p id="drop-d">Maks. ${META.limits?.mb ?? 30} MB per file.</p>
+            <input id="pick" type="file" accept="application/pdf,.pdf" multiple hidden>
+          </div>
+          <div class="filelist-head" id="fhead" hidden><span id="fcount"></span><button class="btn text sm" id="fclear" type="button">Kosongkan</button></div>
+          <ul class="filelist" id="flist"></ul>
         </div>
-        <p class="muted small" style="margin-top:14px">Yang akan diperiksa: ${esc(META.criteria.map((c) => `${c.label} (${c.max})`).join(", "))}, serta kecocokan dengan ${totalWinners()} penerima dana batch sebelumnya.${quota ? ` Kuota bidang ini: <b>${quota}</b> penerima.` : ""}</p>
+        <button class="btn primary" id="go" disabled>Mulai screening</button>
       </section>
-      <section>
-        <h2 class="sec" style="margin-top:0">Riwayat sesi di bidang ini</h2>
-        ${list.length ? `<div class="panel flush table-wrap"><table><thead><tr><th>Sesi</th><th>Proposal</th><th>Layak</th><th>Gugur</th></tr></thead><tbody>
-          ${list.map((s) => `<tr class="click" tabindex="0" data-href="#/s/${s.id}"><td><div class="cell-title">${esc(s.title)}</div><div class="cell-sub">${fdate(s.created_at)}${s.engine !== "ai" ? " · mode demo" : ""}</div></td>
-          <td class="num">${s.done ?? 0}/${s.total}${s.error ? ` <span class="pill-n">${s.error} gagal</span>` : ""}</td><td class="num">${s.layak ?? 0}</td><td class="num">${s.gugur ?? 0}</td></tr>`).join("")}
-        </tbody></table></div>` : `<div class="panel empty"><b>Belum ada sesi</b>Hasil screening akan muncul di sini.</div>`}
+
+      <section aria-labelledby="hist-h">
+        <h2 class="sec first" id="hist-h">Riwayat sesi</h2>
+        ${list.length ? `<div class="panel flush"><div class="table-wrap"><table><thead><tr><th>Sesi</th><th class="r">Proposal</th><th class="r">Layak</th><th class="r">Gugur</th><th></th></tr></thead><tbody>
+          ${slice.map((s) => `<tr class="click" tabindex="0" data-href="#/s/${s.id}"><td><div class="cell-title">${esc(t(s.title))}</div><div class="cell-sub">${esc(fdate(s.created_at))}${s.error ? ` · ${s.error} gagal` : ""}</div></td>
+          <td class="r num">${s.done ?? 0}/${s.total}</td><td class="r num">${s.layak ?? 0}</td><td class="r num">${s.gugur ?? 0}</td>
+          <td class="row-actions"><button class="btn text sm" type="button" data-edits="${s.id}" aria-label="Ubah sesi ${esc(t(s.title))}">Ubah</button></td></tr>`).join("")}
+        </tbody></table></div>${pagerHtml(page, per, list.length, "data-bpage", true)}</div>`
+        : `<div class="panel empty"><b>Belum ada sesi</b>Hasil screening di bidang ini akan muncul di sini.</div>`}
       </section>
     </div>`);
+  setChatContext({ category: r.cat }, t(cat.label));
   bindRowLinks();
+  $$("[data-edits]").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const scr = list.find((x) => x.id == b.dataset.edits);
+    if (scr) dialogEditScreening(scr, async () => { await refreshMeta(); renderRail({ name: "bidang", cat: r.cat }); await viewBidang(r); });
+  }));
+  $$("[data-bpage]").forEach((b) => b.addEventListener("click", async () => { ui.bidangPage = +b.dataset.bpage; await viewBidang(r); $("#hist-h")?.scrollIntoView({ block: "start" }); }));
   bindUploader(r.cat);
 }
 
+function dialogEditScreening(s, onDone) {
+  const d = $("#dlg");
+  d.innerHTML = `<h3>Ubah sesi screening</h3>
+    <div class="field"><label for="es_t">Nama sesi</label><input id="es_t" type="text" value="${esc(s.title)}" required></div>
+    <div class="field"><label for="es_c">Bidang</label><select id="es_c">${META.categories.map((c) => `<option value="${c.key}" ${s.category === c.key ? "selected" : ""}>${esc(t(c.label))}</option>`).join("")}</select></div>
+    <div class="actions"><button class="btn" id="esx" type="button">Batal</button><button class="btn primary" id="eso" type="button">Simpan</button></div>`;
+  enhanceSelects(d);
+  d.showModal();
+  $("#esx").onclick = () => d.close();
+  $("#eso").onclick = async () => {
+    const title = $("#es_t").value.trim();
+    const category = $("#es_c").value;
+    if (!title) { toast("Nama sesi wajib diisi.", true); return; }
+    try {
+      await jpost(`/screenings/${s.id}`, { title, category }, "PATCH");
+      d.close();
+      toast("Sesi diperbarui.");
+      await onDone();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
 function bindUploader(cat) {
-  const drop = $("#drop"), pick = $("#pick"), list = $("#flist"), go = $("#go"), hint = $("#gohint");
+  const drop = $("#drop"), pick = $("#pick"), list = $("#flist"), go = $("#go");
   const render = () => {
-    list.innerHTML = ui.files.map((f, i) => `<li><span>${esc(f.name)}</span><span class="muted small">${(f.size / 1048576).toFixed(1)} MB <button data-i="${i}" aria-label="Hapus ${esc(f.name)}">×</button></span></li>`).join("");
-    go.disabled = !ui.files.length;
-    hint.textContent = ui.files.length ? `${ui.files.length} proposal siap diproses.` : "Belum ada file dipilih.";
+    const n = ui.files.length;
+    const mb = ui.files.reduce((a, f) => a + f.size, 0) / 1048576;
+    list.innerHTML = ui.files.map((f, i) => `<li><span class="fn" title="${esc(f.name)}">${esc(f.name)}</span><span class="fs">${(f.size / 1048576).toFixed(1)} MB</span><button type="button" data-i="${i}" aria-label="Hapus ${esc(f.name)}">Hapus</button></li>`).join("");
+    $("#fhead").hidden = !n;
+    $("#fcount").textContent = `${n} file (${mb.toFixed(1)} MB)`;
+    go.disabled = !n;
+    go.textContent = n ? `Mulai screening (${n})` : "Mulai screening";
     $$("button[data-i]", list).forEach((b) => b.addEventListener("click", () => { ui.files.splice(+b.dataset.i, 1); render(); }));
   };
   const add = (fl) => {
@@ -241,6 +664,7 @@ function bindUploader(cat) {
   ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
   drop.addEventListener("drop", (e) => add(e.dataTransfer.files));
+  $("#fclear").addEventListener("click", () => { ui.files = []; render(); });
   go.addEventListener("click", async () => {
     const fd = new FormData();
     fd.append("category", cat); fd.append("title", $("#ttl").value);
@@ -250,101 +674,118 @@ function bindUploader(cat) {
       const res = await api("/screenings", { method: "POST", body: fd });
       if (res.rejected?.length) toast(`${res.rejected.length} file ditolak: ${res.rejected[0]}`, true);
       location.hash = `#/s/${res.id}`;
-    } catch (e) { toast(e.message, true); go.disabled = false; go.textContent = "Mulai screening"; }
+    } catch (e) { toast(e.message, true); render(); }
   });
 }
 
 /* ------------------------------------------------------------------ Hasil screening */
-async function viewScreening(r) {
+const FILTERS = [
+  { k: "semua", label: "Semua", v: null },
+  { k: "layak", label: "Layak", v: ["layak"] },
+  { k: "tinjau", label: "Perlu tinjau", v: ["pertimbangkan", "verifikasi"] },
+  { k: "diskualifikasi", label: "Gugur", v: ["diskualifikasi"] },
+  { k: "tidak_layak", label: "Tidak layak", v: ["tidak_layak"] },
+  { k: "gagal", label: "Gagal", v: ["gagal"], optional: true },
+];
+
+async function viewScreening(r, keep = false) {
   const v = r._pre || (await api(`/screenings/${r.id}`));
   const active = v.counts.active > 0;
   const bv = v.by_verdict;
   const pct = v.counts.total ? Math.round(((v.counts.done + v.counts.error) / v.counts.total) * 100) : 0;
-  const filters = [["semua", "Semua", v.counts.total], ...VERDICT_ORDER.filter((k) => bv[k]).map((k) => [k, verdictLabel(k), bv[k]])];
-  if (!filters.some((f) => f[0] === ui.filter)) ui.filter = "semua";
-  const shown = v.items.filter((i) => ui.filter === "semua" || i.effective_verdict === ui.filter);
+  const countOf = (f) => (f.v ? f.v.reduce((a, k) => a + (bv[k] || 0), 0) : v.counts.total);
+  const filters = FILTERS.filter((f) => !f.optional || countOf(f));
+  if (!filters.some((f) => f.k === ui.filter)) ui.filter = "semua";
+  const curF = filters.find((f) => f.k === ui.filter);
+  const shown = v.items.filter((i) => !curF.v || curF.v.includes(i.effective_verdict));
   const sorted = [...shown].sort((a, b) => (a.rank ?? 9999) - (b.rank ?? 9999) || a.id - b.id);
+  const colCount = 4 + META.criteria.length;
 
   setMain(`
-    <div class="crumbs"><a href="#/">Beranda</a> / <a href="#/b/${esc(v.category)}">${esc(catLabel(v.category))}</a> / Hasil</div>
-    <div class="page-head"><div><h1>${esc(v.title)}</h1>
-      <p class="sub">${esc(catLabel(v.category))} · dibuat ${fdate(v.created_at)} · ${v.engine === "ai" ? "dinilai AI" : "mode demo (tanpa AI)"}${v.quota ? ` · kuota ${v.quota}` : ""}</p></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn ghost" id="addf">Tambah proposal</button>
-        <a class="btn gold" href="/api/screenings/${v.id}/export">Unduh Excel</a>
-        <button class="btn danger" id="delS">Hapus sesi</button>
+    ${crumbs(["Beranda", "#/"], [catLabel(v.category), `#/b/${v.category}`], "Hasil")}
+    <div class="page-head"><div><h1>${esc(t(v.title))}</h1>
+      <div class="meta"><span><b>${esc(catLabel(v.category))}</b></span><span>${esc(fdate(v.created_at))}</span>${v.quota ? `<span>Kuota <b>${v.quota}</b></span>` : ""}</div></div>
+      <div class="head-actions">
+        <button class="btn" id="addf">Tambah proposal</button>
+        <a class="btn primary" href="/api/screenings/${v.id}/export">Unduh Excel</a>
         <input id="addpick" type="file" accept="application/pdf,.pdf" multiple hidden>
       </div></div>
-    ${active ? `<div class="panel" style="margin-bottom:20px"><div style="display:flex;justify-content:space-between;margin-bottom:8px"><b><span class="spin"></span>Memproses proposal…</b><span class="muted small num">${v.counts.done + v.counts.error} dari ${v.counts.total}</span></div><div class="progress"><i style="width:${pct}%"></i></div></div>` : ""}
-    <div class="stats">
-      <div class="stat total-s"><b>${v.counts.total}</b><span>proposal masuk</span></div>
-      <div class="stat layak"><b>${bv.layak || 0}</b><span>layak didanai</span></div>
-      <div class="stat verif"><b>${(bv.verifikasi || 0) + (bv.pertimbangkan || 0)}</b><span>perlu ditinjau</span></div>
-      <div class="stat gugur"><b>${bv.diskualifikasi || 0}</b><span>gugur: pernah lolos</span></div>
-      <div class="stat"><b>${bv.tidak_layak || 0}</b><span>tidak layak</span></div>
-    </div>
-    <div class="chips" role="group" aria-label="Saring berdasarkan vonis">
-      ${filters.map(([k, l, n]) => `<button class="chip" data-f="${k}" aria-pressed="${ui.filter === k}">${esc(l)}<span class="k">${n}</span></button>`).join("")}
+    ${active ? `<div class="panel progress-panel" role="status"><div class="row"><b><span class="spin"></span>Memproses proposal…</b><span class="muted num">${v.counts.done + v.counts.error} / ${v.counts.total}</span></div><div class="progress"><i style="width:${pct}%"></i></div></div>` : ""}
+    <div class="filter-tabs" role="group" aria-label="Saring berdasarkan status">
+      ${filters.map((f) => { const n = countOf(f); return `<button class="ftab" data-f="${f.k}" aria-pressed="${ui.filter === f.k}" ${!n && f.k !== "semua" ? "disabled" : ""}>${esc(f.label)} <span class="fc num">${n}</span></button>`; }).join("")}
     </div>
     <div class="panel flush table-wrap">
       <table>
-        <thead><tr><th>#</th><th>Usaha</th><th style="min-width:210px">Komposisi skor</th><th style="text-align:right">Total</th><th>Rekomendasi</th></tr></thead>
-        <tbody>${sorted.map(rowHtml).join("") || `<tr><td colspan="5" class="empty">Tidak ada proposal pada filter ini.</td></tr>`}</tbody>
+        <thead><tr>
+          <th class="r">#</th>
+          <th>Usaha</th>
+          ${META.criteria.map((c) => `<th class="r col-num" title="${esc(t(c.label))}">${esc(SHORT_CRIT[c.key] || t(c.label))}<span class="th-max">/${c.max}</span></th>`).join("")}
+          <th class="r">Total<span class="th-max">/100</span></th>
+          <th>Status</th>
+        </tr></thead>
+        <tbody>${sorted.map((item) => rowHtml(item, colCount)).join("") || `<tr><td colspan="${colCount}" class="empty">Tidak ada proposal dengan status ini.</td></tr>`}</tbody>
       </table>
     </div>
-    ${legend()}
-    <p class="muted small" style="margin-top:14px">Rekomendasi AI adalah alat bantu. Panitia dapat mengubah keputusan pada halaman detail tiap proposal; perubahan tercatat dan ikut dalam file Excel.</p>`);
+    ${isAdmin() ? `<div class="page-foot"><button class="btn text danger sm" id="delS">Hapus sesi</button></div>` : ""}`, keep);
 
-  $$(".chip").forEach((c) => c.addEventListener("click", () => { ui.filter = c.dataset.f; viewScreening({ id: r.id }); }));
+  setChatContext({ screening_id: v.id, category: v.category }, `Sesi: ${t(v.title)}`);
+  $$(".ftab").forEach((c) => c.addEventListener("click", () => { ui.filter = c.dataset.f; viewScreening({ id: r.id }, true); }));
   bindRowLinks();
   $$("[data-retry]").forEach((b) => b.addEventListener("click", async (e) => {
     e.stopPropagation();
-    try { await api(`/proposals/${b.dataset.retry}/retry`, { method: "POST" }); toast("Proposal diproses ulang."); viewScreening({ id: r.id }); } catch (er) { toast(er.message, true); }
+    try { await api(`/proposals/${b.dataset.retry}/retry`, { method: "POST" }); toast("Proposal diproses ulang."); viewScreening({ id: r.id }, true); } catch (er) { toast(er.message, true); }
   }));
   $("#addf").addEventListener("click", () => $("#addpick").click());
   $("#addpick").addEventListener("change", async (e) => {
+    if (!e.target.files.length) return;
     const fd = new FormData(); [...e.target.files].forEach((f) => fd.append("files", f));
-    try { const res = await api(`/screenings/${v.id}/files`, { method: "POST", body: fd }); toast(`${res.accepted} proposal ditambahkan.` + (res.rejected.length ? ` ${res.rejected.length} ditolak.` : "")); viewScreening({ id: r.id }); } catch (er) { toast(er.message, true); }
+    e.target.value = "";
+    try { const res = await api(`/screenings/${v.id}/files`, { method: "POST", body: fd }); toast(`${res.accepted} proposal ditambahkan.` + (res.rejected.length ? ` ${res.rejected.length} ditolak.` : "")); viewScreening({ id: r.id }, true); } catch (er) { toast(er.message, true); }
   });
-  $("#delS").addEventListener("click", async () => {
-    if (await confirmDialog("Hapus sesi ini?", "Semua hasil dan file proposal di sesi ini akan dihapus permanen.")) {
+  $("#delS")?.addEventListener("click", async () => {
+    if (await confirmDialog("Hapus sesi ini?", "Semua hasil dan file proposal di sesi ini akan dihapus permanen.", "Hapus sesi")) {
       await api(`/screenings/${v.id}`, { method: "DELETE" }); toast("Sesi dihapus."); location.hash = `#/b/${v.category}`;
     }
   });
-  if (active) pollTimer = setTimeout(() => viewScreening({ id: r.id }), 2200);
+  if (active) pollTimer = setTimeout(() => viewScreening({ id: r.id }, true), 2200);
 }
 
-function rowHtml(i) {
+function rowHtml(i, colCount) {
   const rs = i.ringkas;
   if (i.status === "error") {
-    return `<tr><td class="rank">–</td><td colspan="3"><div class="cell-title">${esc(i.filename)}</div><div class="cell-sub" style="color:var(--gugur)">Gagal diproses: ${esc(i.error)}</div></td>
-      <td><button class="btn ghost sm" data-retry="${i.id}">Proses ulang</button></td></tr>`;
+    return `<tr><td class="rank">–</td><td colspan="${colCount - 2}"><div class="cell-title">${esc(i.filename)}</div><div class="cell-sub text-bad">Gagal: ${esc(t(i.error))}</div></td>
+      <td><button class="btn sm" data-retry="${i.id}">Proses ulang</button></td></tr>`;
   }
   if (!rs) {
-    return `<tr><td class="rank">…</td><td colspan="4"><div class="cell-title">${esc(i.filename)}</div><div class="cell-sub"><span class="spin"></span>${esc(i.stage || "Menunggu antrean")}</div></td></tr>`;
+    return `<tr><td class="rank muted">…</td><td colspan="${colCount - 1}"><div class="cell-title">${esc(i.filename)}</div><div class="cell-sub"><span class="spin"></span>${esc(i.stage || "Menunggu antrean")}</div></td></tr>`;
   }
   const overridden = i.final_verdict && i.final_verdict !== i.ai_verdict;
-  const quotaTag = i.dalam_kuota === true ? ` <span class="tag">dalam kuota</span>` : i.dalam_kuota === false ? ` <span class="tag">di luar kuota</span>` : "";
+  const quotaTag = i.dalam_kuota === true ? `<span class="tag">dalam kuota</span>` : i.dalam_kuota === false ? `<span class="tag">luar kuota</span>` : "";
+  const ketuaTxt = rs.nama_ketua && !/tidak terbaca/i.test(rs.nama_ketua) ? rs.nama_ketua : "–";
+  const byKey = Object.fromEntries((rs.kriteria || []).map((c) => [c.key, c.skor]));
+  const warns = (rs.peringatan || []).map(shortWarn);
+  const warnHtml = warns.length
+    ? `<div class="warn-line">${esc(warns[0])}${rs.n_peringatan > 1 ? ` (+${rs.n_peringatan - 1} lainnya)` : ""}</div>`
+    : (rs.n_peringatan ? `<div class="warn-line">${rs.n_peringatan} peringatan</div>` : "");
   return `<tr class="click" tabindex="0" data-href="#/p/${i.id}">
     <td class="rank num">${i.rank ?? "–"}</td>
-    <td><div class="cell-title">${esc(rs.nama_usaha)}</div>
-        <div class="cell-sub">${esc(rs.nama_ketua)}${rs.npm_ketua ? " · " + esc(rs.npm_ketua) : ""}${rs.n_peringatan ? `<span class="pill-n" title="Jumlah peringatan">${rs.n_peringatan} peringatan</span>` : ""}</div></td>
-    <td>${segBar(rs.kriteria)}</td>
-    <td class="total">${fmt(rs.total)}<small> /100</small></td>
-    <td>${badge(i.effective_verdict, overridden ? `<span class="override-tag">diubah panitia</span>` : "")}${quotaTag}
-        ${rs.riwayat === "soft" && i.effective_verdict !== "diskualifikasi" ? `<div class="cell-sub">mirip penerima lama</div>` : ""}</td></tr>`;
+    <td><div class="cell-title">${esc(t(rs.nama_usaha))}</div>
+        <div class="cell-sub">${esc(t(ketuaTxt))}${rs.npm_ketua ? ` · ${esc(rs.npm_ketua)}` : ""}</div>${warnHtml}</td>
+    ${META.criteria.map((c) => `<td class="col-num num">${fmt(byKey[c.key])}</td>`).join("")}
+    <td class="total num">${fmt(rs.total)}</td>
+    <td><div class="cell-status">${badge(i.effective_verdict)}${overridden ? `<span class="override-tag">diubah</span>` : ""}${quotaTag}</div></td></tr>`;
 }
 
 /* ------------------------------------------------------------------ Detail proposal */
-async function viewProposal(r) {
+async function viewProposal(r, keep = false) {
   const it = await api(`/proposals/${r.id}`);
   const sc = it.screening;
   renderRail({ name: "proposal", cat: sc.category });
   if (it.status !== "done" || !it.result) {
-    setMain(`<div class="crumbs"><a href="#/s/${sc.id}">← ${esc(sc.title)}</a></div>
-      <div class="panel empty"><b>${it.status === "error" ? "Proposal gagal diproses" : "Proposal masih diproses"}</b>${esc(it.error || it.stage || "Mohon tunggu sebentar.")}
-      <p style="margin-top:14px"><a class="btn ghost" href="#/s/${sc.id}">Kembali</a></p></div>`);
-    if (it.status !== "error") pollTimer = setTimeout(() => viewProposal(r), 2000);
+    setMain(`${crumbs(["Beranda", "#/"], [catLabel(sc.category), `#/b/${sc.category}`], [t(sc.title), `#/s/${sc.id}`], it.filename)}
+      <div class="panel empty"><b>${it.status === "error" ? "Proposal gagal diproses" : "Proposal masih diproses"}</b>${it.status !== "error" ? `<span class="spin"></span>` : ""}${esc(t(it.error || it.stage || "Mohon tunggu sebentar."))}
+      <div><a class="btn" href="#/s/${sc.id}">Kembali ke hasil sesi</a></div></div>`, keep);
+    if (it.status !== "error") pollTimer = setTimeout(() => viewProposal(r, true), 2000);
     return;
   }
   const res = it.result, id = res.identitas, bench = res.benchmark;
@@ -352,100 +793,124 @@ async function viewProposal(r) {
   const hist = res.riwayat;
   const overridden = it.final_verdict && it.final_verdict !== ai;
 
+  const ringkasan = t((id.ringkasan_usaha || "").replace(/^\(Mode heuristik\)\s*/i, "").trim());
+  const ringkasanTampil = ringkasan && !/ringkasan otomatis tidak tersedia/i.test(ringkasan) ? ringkasan : "";
+  const ketua = id.nama_ketua && !/tidak terbaca/i.test(id.nama_ketua) ? t(id.nama_ketua) : "";
+  const npm = id.npm_ketua && !/tidak terbaca/i.test(id.npm_ketua) ? id.npm_ketua : "";
+  const lvl = (w) => (w.level === "danger" ? "danger" : w.level === "info" ? "info" : "warn");
+  const kel = res.kelengkapan;
+  const kelAda = kel.items.filter((k) => k.ada).length;
+  const kesimpulanTampil = res.kesimpulan && !/mode heuristik, tanpa ai/i.test(res.kesimpulan) ? t(res.kesimpulan) : "";
+
+  const checkHtml = (c) => {
+    const lbl = { ok: "Sesuai", fail: "Keliru", warn: "Perlu dicek", na: "Tidak ada" }[c.status] || "–";
+    return `<div class="check ${c.status}"><b>${esc(t(c.label))}</b><span class="cst">${lbl}</span>${c.status !== "na" ? `<span class="cdetail">${esc(t(c.detail))}</span>` : ""}</div>`;
+  };
+
   setMain(`
-    <div class="crumbs"><a href="#/s/${sc.id}">← ${esc(sc.title)}</a> / ${esc(catLabel(sc.category))}</div>
+    ${crumbs(["Beranda", "#/"], [catLabel(sc.category), `#/b/${sc.category}`], [t(sc.title), `#/s/${sc.id}`], "Detail")}
     <div class="detail-head">
       <div>
-        <h1>${esc(id.nama_usaha)}</h1>
-        <div class="kv"><span>Ketua <b>${esc(id.nama_ketua)}</b></span>${id.npm_ketua ? `<span>NPM <b>${esc(id.npm_ketua)}</b></span>` : ""}
-          ${id.program_studi ? `<span>Prodi <b>${esc(id.program_studi)}</b></span>` : ""}${id.dosen_pembimbing ? `<span>Pembimbing <b>${esc(id.dosen_pembimbing)}</b></span>` : ""}
-          ${id.anggota.length ? `<span>Anggota <b>${esc(id.anggota.map((a) => a.nama).join(", "))}</b></span>` : ""}</div>
-        ${id.ringkasan_usaha ? `<p style="margin-top:14px;max-width:70ch;color:var(--ink-2)">${esc(id.ringkasan_usaha)}</p>` : ""}
-        <p style="margin-top:12px"><a class="btn ghost sm" href="/api/proposals/${it.id}/pdf" target="_blank" rel="noopener">Buka PDF</a>
-          <span class="muted small" style="margin-left:8px">${esc(it.filename)} · ${res.dokumen.halaman} hlm${it.rank ? ` · peringkat ${it.rank} di sesi ini` : ""}</span></p>
+        <h1>${esc(t(id.nama_usaha || it.filename))}</h1>
+        <div class="kv"><span>Ketua <b>${esc(ketua || "–")}</b></span><span>NPM <b>${esc(npm || "–")}</b></span>
+          ${id.program_studi ? `<span>Prodi <b>${esc(t(id.program_studi))}</b></span>` : ""}${id.dosen_pembimbing ? `<span>Pembimbing <b>${esc(t(id.dosen_pembimbing))}</b></span>` : ""}
+          ${id.anggota.length ? `<span>Anggota <b>${esc(t(id.anggota.map((a) => a.nama).join(", ")))}</b></span>` : ""}</div>
+        ${ringkasanTampil ? `<p class="summary">${esc(ringkasanTampil)}</p>` : ""}
       </div>
-      <div style="text-align:right"><div class="stamp v-${esc(v)}">${esc(verdictLabel(v))}<small>${overridden ? "keputusan panitia" : "rekomendasi sistem"}</small></div></div>
+      <div class="detail-status">
+        <div class="cell-status">${badge(v)}${overridden ? `<span class="override-tag">Keputusan panitia</span>` : ""}</div>
+        <div class="detail-score num"><b>${fmt(res.skor.total)}</b>/100${it.rank ? ` · Peringkat ${it.rank}` : ""}</div>
+        <a class="btn sm" href="/api/proposals/${it.id}/pdf" target="_blank" rel="noopener" title="${esc(it.filename)}">Buka PDF (${res.dokumen.halaman} hal.)</a>
+      </div>
     </div>
 
-    ${res.peringatan.length ? `<div class="warns" style="margin-bottom:22px">${res.peringatan.map((w) => `<div class="notice ${w.level === "danger" ? "danger" : w.level === "info" ? "info" : "warn"}"><span>${esc(w.text)}</span></div>`).join("")}</div>` : ""}
+    ${res.peringatan.length ? `<div class="warns">${res.peringatan.map((w) => notice(lvl(w), esc(t(w.text)))).join("")}</div>` : ""}
 
     <div class="grid-2">
-      <div>
-        <section class="panel deco" aria-labelledby="h-riw">
-          <h2 id="h-riw" class="sub-h" style="font-size:18px">Pemeriksaan riwayat penerima dana</h2>
-          ${hist.matches.length === 0
-            ? `<p class="clear-note"><span style="font-size:20px">✓</span> Tidak ada kecocokan dengan ${totalWinners()} penerima dana batch sebelumnya (NPM, nama, maupun ide usaha).</p>`
-            : hist.matches.map((m) => `<div class="match ${m.level}"><div class="ttl">${m.level === "hard" ? "Gugur otomatis" : "Perlu verifikasi"} · ${esc({ npm: "kecocokan NPM", nama: "kecocokan nama", usaha: "ide usaha mirip" }[m.type] || m.type)}</div>
-              <div>${esc(m.reason)}</div>
-              ${m.evidence ? `<div class="ev">“…${esc(m.evidence)}…”</div>` : ""}</div>`).join("")}
-        </section>
+      <div class="stack">
+        ${hist.matches.length === 0
+          ? `<div class="panel"><p class="clear-note">Riwayat penerima dana: tidak ada kecocokan dengan penerima dana sebelumnya.</p></div>`
+          : `<section class="panel" aria-labelledby="h-riw"><h2 id="h-riw" class="panel-title">Riwayat penerima dana</h2>
+              ${hist.matches.map((m) => `<div class="match ${m.level}"><div class="ttl">${m.level === "hard" ? "Gugur otomatis" : "Perlu verifikasi"}: ${esc({ npm: "kecocokan NPM", nama: "kecocokan nama", usaha: "ide usaha mirip" }[m.type] || m.type)}</div>
+                <div>${esc(t(m.reason))}</div>
+                ${m.evidence ? `<div class="ev">“…${esc(t(m.evidence))}…”</div>` : ""}</div>`).join("")}</section>`}
 
-        <section class="panel" style="margin-top:18px" aria-labelledby="h-skor">
-          <h2 id="h-skor" class="sub-h" style="font-size:18px">Penilaian lima kriteria</h2>
-          <div class="score-hero"><span class="big">${fmt(res.skor.total)}</span><span class="of">/ 100</span>
-            <span class="muted small" style="margin-left:14px">${bench ? `Rata-rata pemenang batch 2 (${esc(bench.scope)}): ${fmt(bench.total_mean)}` : ""}</span></div>
-          ${segBar(res.skor.kriteria, true)}
+        <section class="panel" aria-labelledby="h-skor">
+          <div class="panel-head"><h2 id="h-skor" class="panel-title">Penilaian</h2><button class="btn text sm" id="toggleAll" type="button">Buka semua</button></div>
+          <div class="score-row"><span class="big num">${fmt(res.skor.total)} / 100</span>
+            ${bench ? `<span class="bm">Rata-rata pemenang: <b>${fmt(bench.total_mean)}</b></span>` : ""}</div>
           ${res.skor.kriteria.map((c) => critHtml(c, bench)).join("")}
-          <p class="muted small" style="margin-top:8px">Garis hitam pada batang menandai rata-rata nilai pemenang PMW 2025 Batch 2 (dua reviewer) untuk kriteria itu.</p>
         </section>
 
-        ${res.kesimpulan ? `<section class="panel" style="margin-top:18px"><h2 class="sub-h" style="font-size:18px">Kesimpulan</h2><p style="color:var(--ink-2)">${esc(res.kesimpulan)}</p>
-          ${res.red_flags.length ? `<h3 class="sub-h" style="margin-top:14px">Temuan yang perlu dicermati</h3><ul class="plain">${res.red_flags.map((f) => `<li>${esc(f.keterangan)}</li>`).join("")}</ul>` : ""}</section>` : ""}
+        ${kesimpulanTampil || res.red_flags.length ? `<section class="panel"><h2 class="panel-title">Kesimpulan</h2>${kesimpulanTampil ? `<p class="summary-p">${esc(kesimpulanTampil)}</p>` : ""}
+          ${res.red_flags.length ? `<ol class="plain flag-list">${res.red_flags.map((f) => `<li>${esc(t(f.keterangan))}</li>`).join("")}</ol>` : ""}</section>` : ""}
       </div>
 
       <div class="side-stick">
         <section class="panel" aria-labelledby="h-dec">
-          <h2 id="h-dec" class="sub-h" style="font-size:18px">Keputusan panitia</h2>
-          <p class="small muted" style="margin-bottom:12px">Rekomendasi sistem: <b>${esc(verdictLabel(ai))}</b>. ${esc(res.rekomendasi.alasan.join(" "))}${res.rekomendasi.perlu_review_manusia ? " <b>Disarankan ditinjau manusia.</b>" : ""}</p>
-          <div class="field"><label for="dv">Keputusan akhir</label>
-            <select id="dv"><option value="">Ikuti rekomendasi sistem</option>
-              ${["layak", "pertimbangkan", "tidak_layak", "diskualifikasi"].map((k) => `<option value="${k}" ${it.final_verdict === k ? "selected" : ""}>${esc(verdictLabel(k))}</option>`).join("")}</select></div>
-          <div class="field"><label for="dn">Catatan</label><textarea id="dn" placeholder="Alasan perubahan atau catatan rapat">${esc(it.final_note || "")}</textarea></div>
-          <button class="btn gold" id="saveDec">Simpan keputusan</button>
+          <h2 id="h-dec" class="panel-title">Keputusan panitia</h2>
+          <div class="dec-form">
+            <select id="dv" aria-label="Keputusan akhir"><option value="">Ikuti rekomendasi sistem (${esc(verdictLabel(ai))})</option>
+              ${["layak", "pertimbangkan", "tidak_layak", "diskualifikasi"].map((k) => `<option value="${k}" ${it.final_verdict === k ? "selected" : ""}>${esc(verdictLabel(k))}</option>`).join("")}</select>
+            <textarea id="dn" aria-label="Catatan" placeholder="Catatan (opsional)">${esc(it.final_note || "")}</textarea>
+            <div class="dec-actions"><button class="btn primary" id="saveDec" disabled>Simpan keputusan</button><span class="dec-state" id="decState" hidden>Belum disimpan</span></div>
+          </div>
         </section>
 
         <section class="panel" aria-labelledby="h-keu">
-          <h2 id="h-keu" class="sub-h" style="font-size:18px">Verifikasi keuangan</h2>
-          <p class="small muted" style="margin-bottom:12px">AI hanya membaca angka; kebenaran hitungannya dicek ulang oleh sistem.</p>
-          <div class="checks">${res.keuangan.checks.map((c) => `<div class="check ${c.status}"><span class="ic">${{ ok: "✓", fail: "!", warn: "!", na: "–" }[c.status]}</span><div><b>${esc(c.label)}</b><span>${esc(c.detail)}</span></div></div>`).join("")}</div>
+          <h2 id="h-keu" class="panel-title">Verifikasi keuangan</h2>
+          <div class="checks">${res.keuangan.checks.map(checkHtml).join("")}</div>
         </section>
 
-        <section class="panel" aria-labelledby="h-kel">
-          <h2 id="h-kel" class="sub-h" style="font-size:18px">Kelengkapan dokumen · ${res.kelengkapan.persen}%</h2>
-          <div class="compl">${res.kelengkapan.items.map((k) => `<span class="${k.ada ? "y" : "n"}">${esc(k.label)}</span>`).join("")}</div>
-        </section>
-        <p class="muted small">Dinilai oleh ${esc(res.meta.engine === "ai" ? `AI (${res.meta.model}${res.meta.passes > 1 ? `, ${res.meta.passes} penilaian` : ""})` : "mode heuristik (demo)")} · keyakinan ${Math.round(res.keyakinan * 100)}%</p>
+        <details class="panel compl-det">
+          <summary><span>Kelengkapan dokumen</span><span class="cmeta num">${kel.persen}% (${kelAda}/${kel.items.length})</span></summary>
+          <ul class="compl">${kel.items.map((k) => `<li class="${k.ada ? "y" : "n"}"><span>${esc(t(k.label))}</span><span class="cst">${k.ada ? "Ada" : "Belum"}</span></li>`).join("")}</ul>
+        </details>
       </div>
-    </div>`);
+    </div>`, keep);
 
-  $$(".crit-head").forEach((h) => {
-    const toggle = () => { const c = h.closest(".crit"); c.classList.toggle("open"); h.setAttribute("aria-expanded", c.classList.contains("open")); };
-    h.addEventListener("click", toggle);
-    h.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
-  });
+  setChatContext({ proposal_id: it.id, screening_id: sc.id, category: sc.category }, `Proposal: ${t(id.nama_usaha || it.filename)}`);
+
+  const heads = $$(".crit-head");
+  const syncAll = () => { $("#toggleAll").textContent = heads.every((h) => h.getAttribute("aria-expanded") === "true") ? "Tutup semua" : "Buka semua"; };
+  const setOpen = (h, open) => {
+    h.setAttribute("aria-expanded", open);
+    $("#" + h.getAttribute("aria-controls")).hidden = !open;
+    const tg = $(".tog", h);
+    if (tg) tg.textContent = open ? "–" : "+";
+  };
+  heads.forEach((h) => h.addEventListener("click", () => { setOpen(h, h.getAttribute("aria-expanded") !== "true"); syncAll(); }));
+  $("#toggleAll").addEventListener("click", () => { const open = !heads.every((h) => h.getAttribute("aria-expanded") === "true"); heads.forEach((h) => setOpen(h, open)); syncAll(); });
+
+  const orig = { v: it.final_verdict || "", n: it.final_note || "" };
+  const dirty = () => $("#dv").value !== orig.v || $("#dn").value !== orig.n;
+  const syncDec = () => { const d = dirty(); $("#saveDec").disabled = !d; $("#decState").hidden = !d; };
+  $("#dv").addEventListener("change", syncDec);
+  $("#dn").addEventListener("input", syncDec);
   $("#saveDec").addEventListener("click", async () => {
     try {
       await jpost(`/proposals/${it.id}/decision`, { final_verdict: $("#dv").value || null, note: $("#dn").value }, "PATCH");
-      toast("Keputusan disimpan."); viewProposal(r);
+      toast("Keputusan disimpan."); viewProposal(r, true);
     } catch (e) { toast(e.message, true); }
   });
 }
 
 function critHtml(c, bench) {
   const avg = bench?.criteria_mean?.[c.key];
-  return `<div class="crit" style="--c:${c.color}">
-    <div class="crit-head" tabindex="0" role="button" aria-expanded="false">
-      <h3>${esc(c.label)}<span class="chev">›</span></h3><div class="sc">${fmt(c.skor)}<small> / ${c.max}</small></div>
-    </div>
-    <div class="meter" aria-hidden="true"><b style="width:${(c.skor / c.max) * 100}%"></b>${avg != null ? `<u style="left:${(avg / c.max) * 100}%" title="Rata-rata pemenang: ${avg}"></u>` : ""}</div>
-    ${avg != null ? `<div class="meter-note">Rata-rata pemenang batch 2: ${fmt(avg)}</div>` : ""}
-    <div class="crit-body">
-      ${c.sub.map((s) => `<div class="subrow ${s.capped ? "capped" : ""}"><div class="t">${esc(s.label)}</div><div class="s">${fmt(s.skor)}<small>/${s.max}</small></div>
-        ${s.bukti ? `<blockquote>${esc(s.bukti)}</blockquote>` : ""}${s.alasan ? `<div class="why">${esc(s.alasan)}</div>` : ""}</div>`).join("")}
+  const bid = `cb-${esc(c.key)}`;
+  const list = (xs) => xs.map((x) => `<li>${esc(t(x))}</li>`).join("") || "<li class='muted'>–</li>";
+  return `<div class="crit">
+    <button class="crit-head" type="button" aria-expanded="false" aria-controls="${bid}">
+      <span class="crit-info"><span class="crit-name">${esc(t(c.label))}</span>${avg != null ? `<span class="crit-avg">rata-rata ${fmt(avg)}</span>` : ""}</span>
+      <span class="sc num">${fmt(c.skor)}<small> / ${c.max}</small></span><span class="tog" aria-hidden="true">+</span>
+    </button>
+    <div class="crit-body" id="${bid}" hidden>
+      ${c.sub.map((s) => `<div class="subrow ${s.capped ? "capped" : ""}"><div class="t">${esc(t(s.label))}</div><div class="s num">${fmt(s.skor)}<small>/${s.max}</small></div>
+        ${s.bukti ? `<blockquote>${esc(t(s.bukti))}</blockquote>` : ""}${s.alasan ? `<div class="why">${esc(t(s.alasan))}</div>` : ""}</div>`).join("")}
       <div class="cols-3">
-        <div><h4>Kekuatan</h4><ul>${c.kekuatan.map((x) => `<li>${esc(x)}</li>`).join("") || "<li class='muted'>–</li>"}</ul></div>
-        <div><h4>Kelemahan</h4><ul>${c.kelemahan.map((x) => `<li>${esc(x)}</li>`).join("") || "<li class='muted'>–</li>"}</ul></div>
-        <div><h4>Saran perbaikan</h4><ul>${c.saran.map((x) => `<li>${esc(x)}</li>`).join("") || "<li class='muted'>–</li>"}</ul></div>
+        <div><h4>Kekuatan</h4><ul>${list(c.kekuatan)}</ul></div>
+        <div><h4>Kelemahan</h4><ul>${list(c.kelemahan)}</ul></div>
+        <div><h4>Saran</h4><ul>${list(c.saran)}</ul></div>
       </div>
     </div></div>`;
 }
@@ -454,120 +919,486 @@ function critHtml(c, bench) {
 async function viewPemenang() {
   const [winners, audit] = await Promise.all([api("/winners"), api("/winners/audit")]);
   const filter = { q: "", batch: "" };
+  const admin = isAdmin();
   setMain(`
-    <div class="page-head"><div><h1>Penerima dana sebelumnya</h1>
-      <p class="sub">Daftar ini dipakai untuk mencegah peserta yang sudah lolos pendanaan lolos lagi. Hanya NPM, nama, usaha, bidang, dan prodi yang disimpan; NIK, NPWP, dan rekening tidak diimpor.</p></div>
-      <div style="display:flex;gap:8px"><button class="btn ghost" id="addW">Tambah manual</button><button class="btn gold" id="impB">Impor batch dari Excel</button></div></div>
-    ${audit.ganda.length ? `<div class="notice danger" style="margin-bottom:22px;flex-direction:column"><div><b>${audit.ganda.length} orang tercatat lolos di lebih dari satu batch.</b> Ini melanggar aturan pendanaan; mohon verifikasi dan tindak lanjuti.</div>
-      <ul class="plain" style="margin:0">${audit.ganda.map((g) => `<li><b>${esc(g.nama_ketua)}</b> (NPM ${esc(g.npm)}): ${g.riwayat.map((x) => `${esc(x.batch)} — ${esc(x.nama_usaha.split(":")[0])}`).join("; ")}</li>`).join("")}</ul></div>` : ""}
-    ${audit.tanpa_npm.length ? `<div class="notice warn" style="margin-bottom:22px"><span>${audit.tanpa_npm.length} penerima tanpa NPM (pencocokan hanya lewat nama).</span></div>` : ""}
-    <div class="toolbar"><div class="grow"><input id="q" type="text" placeholder="Cari nama, usaha, atau NPM" aria-label="Cari"></div>
-      <select id="bf" style="width:auto" aria-label="Saring batch"><option value="">Semua batch</option>${META.batches.map((b) => `<option value="${b.id}">${esc(b.name)} (${b.jumlah})</option>`).join("")}</select></div>
-    <div class="panel flush table-wrap"><table><thead><tr><th>Usaha</th><th>Ketua</th><th>NPM</th><th>Bidang</th><th>Batch</th><th></th></tr></thead><tbody id="wb"></tbody></table></div>
+    <div class="page-head"><div><h1>Penerima dana sebelumnya</h1>${!admin ? `<p class="sub">Mode baca saja. Hanya Admin yang dapat menambah, mengubah, atau menghapus data penerima.</p>` : ""}</div>
+      ${admin ? `<div class="head-actions"><button class="btn" id="addW">Tambah manual</button><button class="btn primary" id="impB">Impor dari Excel</button></div>` : ""}</div>
+    ${audit.ganda.length ? `<details class="dup"><summary><span><b>${audit.ganda.length} peserta tercatat lolos di lebih dari satu batch.</b></span><span class="act">Lihat daftar</span></summary>
+      <div class="dup-table table-wrap"><table><thead><tr><th>Ketua</th><th>NPM</th><th>Riwayat lolos</th></tr></thead><tbody>
+        ${audit.ganda.map((g) => `<tr><td><b>${esc(t(g.nama_ketua))}</b></td><td class="num">${esc(g.npm)}</td>
+          <td>${g.riwayat.map((x) => `${esc(x.batch)}: ${esc(t(x.nama_usaha.split(":")[0]))}`).join(" · ")}</td></tr>`).join("")}
+      </tbody></table></div></details>` : ""}
+    ${audit.tanpa_npm.length ? `<div class="warns">${notice("warn", `${audit.tanpa_npm.length} penerima tanpa NPM (dicek lewat nama).`)}</div>` : ""}
+    <div class="toolbar"><div class="grow"><input id="q" type="search" placeholder="Cari nama, usaha, atau NPM" aria-label="Cari penerima"></div>
+      <select id="bf" aria-label="Saring batch"><option value="">Semua batch</option>${META.batches.map((b) => `<option value="${b.id}">${esc(b.name)} (${b.jumlah})</option>`).join("")}</select>
+      <span class="count" id="wcount" aria-live="polite"></span></div>
+    <div class="panel flush"><div class="table-wrap"><table><thead><tr><th>Usaha</th><th>Ketua</th><th>NPM</th><th>Bidang</th><th>Batch</th>${admin ? "<th></th>" : ""}</tr></thead><tbody id="wb"></tbody></table></div><div id="pw-pager"></div></div>
     <h2 class="sec">Kelola batch</h2>
-    <div class="panel flush table-wrap"><table><thead><tr><th>Batch</th><th>Periode</th><th>Penerima</th><th></th></tr></thead><tbody>
-      ${META.batches.map((b) => `<tr><td><b>${esc(b.name)}</b></td><td>${esc(b.period || "–")}</td><td class="num">${b.jumlah}</td><td class="row-actions"><button class="btn danger sm" data-delb="${b.id}">Hapus batch</button></td></tr>`).join("")}
+    <div class="panel flush table-wrap"><table><thead><tr><th>Batch</th><th>Periode</th><th class="r">Penerima</th>${admin ? "<th></th>" : ""}</tr></thead><tbody>
+      ${META.batches.map((b) => `<tr><td class="cell-title">${esc(b.name)}</td><td>${esc(b.period || "–")}</td><td class="r num">${b.jumlah}</td>${admin ? `<td class="row-actions"><button class="btn text danger sm" data-delb="${b.id}">Hapus batch</button></td>` : ""}</tr>`).join("") || `<tr><td colspan="${admin ? 4 : 3}" class="empty">Belum ada batch.</td></tr>`}
     </tbody></table></div>`);
 
+  setChatContext({}, "Penerima dana");
+  const per = 10;
+  let page = 1;
   const draw = () => {
     const q = filter.q.toLowerCase();
     const rows = winners.filter((w) => (!filter.batch || w.batch_id == filter.batch) && (!q || `${w.nama_usaha} ${w.nama_ketua} ${w.npm || ""}`.toLowerCase().includes(q)));
-    $("#wb").innerHTML = rows.map((w) => `<tr><td><div class="cell-title">${esc(w.nama_usaha)}</div></td><td>${esc(w.nama_ketua)}</td><td class="num">${esc(w.npm || "–")}</td>
+    const totalPages = Math.max(1, Math.ceil(rows.length / per));
+    page = Math.min(page, totalPages);
+    const slice = rows.slice((page - 1) * per, page * per);
+    $("#wcount").textContent = filter.q || filter.batch ? `${rows.length} dari ${winners.length} penerima` : `${winners.length} penerima`;
+    $("#wb").innerHTML = slice.map((w) => `<tr><td><div class="cell-title clamp-2" title="${esc(t(w.nama_usaha))}">${esc(t(w.nama_usaha))}</div></td><td>${esc(t(w.nama_ketua))}</td><td class="num">${esc(w.npm || "–")}</td>
       <td>${esc(w.kategori ? catLabel(w.kategori) : "–")}</td><td><span class="tag">${esc(w.batch_name)}</span></td>
-      <td class="row-actions"><button class="btn ghost sm" data-delw="${w.id}" aria-label="Hapus ${esc(w.nama_ketua)}">Hapus</button></td></tr>`).join("") || `<tr><td colspan="6" class="empty">Tidak ada data.</td></tr>`;
-    $$("[data-delw]").forEach((b) => b.addEventListener("click", async () => {
-      if (await confirmDialog("Hapus penerima ini?", "Peserta ini tidak lagi dicek pada screening berikutnya.")) { await api(`/winners/${b.dataset.delw}`, { method: "DELETE" }); viewPemenang(); }
-    }));
+      ${admin ? `<td class="row-actions"><button class="btn text sm" data-editw="${w.id}">Ubah</button><button class="btn text danger sm" data-delw="${w.id}" aria-label="Hapus ${esc(w.nama_ketua)}">Hapus</button></td>` : ""}</tr>`).join("")
+      || `<tr><td colspan="${admin ? 6 : 5}" class="empty">${winners.length ? "Tidak ada penerima yang cocok dengan pencarian." : "Belum ada data penerima."}</td></tr>`;
+    $("#pw-pager").innerHTML = pagerHtml(page, per, rows.length, "data-pw");
+    $$("#pw-pager [data-pw]").forEach((b) => b.addEventListener("click", () => { page = +b.dataset.pw; draw(); }));
+    if (admin) {
+      $$("[data-editw]").forEach((b) => b.addEventListener("click", () => dialogWinner(winners.find((x) => x.id == b.dataset.editw))));
+      $$("[data-delw]").forEach((b) => b.addEventListener("click", async () => {
+        if (await confirmDialog("Hapus penerima ini?", "Peserta ini tidak lagi dicek pada screening berikutnya.")) { await api(`/winners/${b.dataset.delw}`, { method: "DELETE" }); toast("Penerima dihapus."); await reloadPemenang(); }
+      }));
+    }
   };
   draw();
-  $("#q").addEventListener("input", (e) => { filter.q = e.target.value; draw(); });
-  $("#bf").addEventListener("change", (e) => { filter.batch = e.target.value; draw(); });
-  $$("[data-delb]").forEach((b) => b.addEventListener("click", async () => {
-    if (await confirmDialog("Hapus seluruh batch?", "Semua penerima pada batch ini akan dihapus dari basis data pengecekan.")) { await api(`/batches/${b.dataset.delb}`, { method: "DELETE" }); viewPemenang(); }
-  }));
-  $("#impB").addEventListener("click", dialogImport);
-  $("#addW").addEventListener("click", dialogAddWinner);
+  $("#q").addEventListener("input", (e) => { filter.q = e.target.value; page = 1; draw(); });
+  $("#bf").addEventListener("change", (e) => { filter.batch = e.target.value; page = 1; draw(); });
+  if (admin) {
+    $$("[data-delb]").forEach((b) => b.addEventListener("click", async () => {
+      if (await confirmDialog("Hapus seluruh batch?", "Semua penerima pada batch ini akan dihapus dari basis data pengecekan.", "Hapus batch")) { await api(`/batches/${b.dataset.delb}`, { method: "DELETE" }); toast("Batch dihapus."); await reloadPemenang(); }
+    }));
+    $("#impB").addEventListener("click", dialogImport);
+    $("#addW").addEventListener("click", () => dialogWinner(null));
+  }
+}
+
+async function reloadPemenang() {
+  await refreshMeta();
+  renderRail({ name: "pemenang" });
+  await viewPemenang();
 }
 
 function dialogImport() {
   const d = $("#dlg");
   d.innerHTML = `<h3>Impor batch dari Excel</h3>
-    <p class="muted small" style="margin-bottom:14px">Gunakan file pengumuman yang memuat kolom <b>NAMA USAHA</b>, <b>NAMA KETUA</b>, <b>NPM</b>, dan (disarankan) <b>KATEGORI</b>, <b>PROGRAM STUDI</b>. Kolom lain diabaikan.</p>
+    <p>Wajib ada kolom <b>NAMA USAHA</b>, <b>NAMA KETUA</b>, dan <b>NPM</b>.</p>
     <div class="field"><label for="ibn">Nama batch</label><input id="ibn" type="text" placeholder="PMW 2026 Batch 1"></div>
-    <div class="field"><label for="ibp">Periode</label><input id="ibp" type="text" placeholder="Juni 2026"></div>
+    <div class="field"><label for="ibp">Periode <span class="opt">(opsional)</span></label><input id="ibp" type="text" placeholder="Juni 2026"></div>
     <div class="field"><label for="ibf">File Excel (.xlsx)</label><input id="ibf" type="file" accept=".xlsx"></div>
-    <div class="actions"><button class="btn ghost" id="ibx">Batal</button><button class="btn" id="ibo">Impor</button></div>`;
+    <div class="actions"><button class="btn" id="ibx">Batal</button><button class="btn primary" id="ibo">Impor</button></div>`;
   d.showModal();
   $("#ibx").onclick = () => d.close();
   $("#ibo").onclick = async () => {
     const f = $("#ibf").files[0];
     if (!f || !$("#ibn").value.trim()) { toast("Isi nama batch dan pilih file Excel.", true); return; }
     const fd = new FormData(); fd.append("name", $("#ibn").value); fd.append("period", $("#ibp").value); fd.append("file", f);
+    const btn = $("#ibo"); btn.disabled = true; btn.innerHTML = `<span class="spin"></span>Mengimpor…`;
     try {
       const res = await api("/batches/import", { method: "POST", body: fd });
-      d.close(); toast(`${res.imported} penerima diimpor${res.tanpa_npm ? ` (${res.tanpa_npm} tanpa NPM)` : ""}.`); viewPemenang();
-    } catch (e) { toast(e.message, true); }
+      d.close(); toast(`${res.imported} penerima diimpor${res.tanpa_npm ? ` (${res.tanpa_npm} tanpa NPM)` : ""}.`); await reloadPemenang();
+    } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = "Impor"; }
   };
 }
 
-function dialogAddWinner() {
+function dialogWinner(w) {
+  if (!META.batches.length) { toast("Impor batch dari Excel terlebih dahulu.", true); return; }
   const d = $("#dlg");
-  d.innerHTML = `<h3>Tambah penerima manual</h3>
-    <div class="field"><label for="wb_b">Batch</label><select id="wb_b">${META.batches.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("")}</select></div>
-    <div class="field"><label for="wb_u">Nama usaha</label><input id="wb_u" type="text"></div>
-    <div class="field"><label for="wb_k">Nama ketua</label><input id="wb_k" type="text"></div>
-    <div class="field"><label for="wb_n">NPM</label><input id="wb_n" type="text" inputmode="numeric"></div>
-    <div class="field"><label for="wb_c">Bidang</label><select id="wb_c"><option value="">–</option>${META.categories.map((c) => `<option value="${c.key}">${esc(c.label)}</option>`).join("")}</select></div>
-    <div class="actions"><button class="btn ghost" id="wx">Batal</button><button class="btn" id="wo">Simpan</button></div>`;
+  const editing = !!w;
+  d.innerHTML = `<h3>${editing ? "Ubah penerima" : "Tambah penerima"}</h3>
+    <div class="field"><label for="wb_b">Batch</label><select id="wb_b">${META.batches.map((b) => `<option value="${b.id}" ${editing && w.batch_id === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></div>
+    <div class="field"><label for="wb_u">Nama usaha</label><input id="wb_u" type="text" value="${esc(w?.nama_usaha || "")}"></div>
+    <div class="field"><label for="wb_k">Nama ketua</label><input id="wb_k" type="text" value="${esc(w?.nama_ketua || "")}"></div>
+    <div class="field"><label for="wb_n">NPM <span class="opt">(opsional)</span></label><input id="wb_n" type="text" inputmode="numeric" value="${esc(w?.npm || "")}"></div>
+    <div class="field"><label for="wb_c">Bidang <span class="opt">(opsional)</span></label><select id="wb_c"><option value="">–</option>${META.categories.map((c) => `<option value="${c.key}" ${editing && w.kategori === c.key ? "selected" : ""}>${esc(t(c.label))}</option>`).join("")}</select></div>
+    <div class="actions"><button class="btn" id="wx">Batal</button><button class="btn primary" id="wo">${editing ? "Simpan perubahan" : "Simpan"}</button></div>`;
+  enhanceSelects(d);
   d.showModal();
   $("#wx").onclick = () => d.close();
   $("#wo").onclick = async () => {
+    const body = { batch_id: +$("#wb_b").value, nama_usaha: $("#wb_u").value, nama_ketua: $("#wb_k").value, npm: $("#wb_n").value, kategori: $("#wb_c").value || null };
+    if (!body.nama_usaha.trim() || !body.nama_ketua.trim()) { toast("Nama usaha dan nama ketua wajib diisi.", true); return; }
     try {
-      await jpost("/winners", { batch_id: +$("#wb_b").value, nama_usaha: $("#wb_u").value, nama_ketua: $("#wb_k").value, npm: $("#wb_n").value, kategori: $("#wb_c").value || null });
-      d.close(); toast("Penerima ditambahkan."); viewPemenang();
+      if (editing) await api(`/winners/${w.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      else await jpost("/winners", body);
+      d.close(); toast(editing ? "Perubahan disimpan." : "Penerima ditambahkan."); await reloadPemenang();
     } catch (e) { toast(e.message, true); }
   };
 }
 
-/* ------------------------------------------------------------------ Pengaturan & rubrik */
+/* ------------------------------------------------------------------ Pengaturan dan rubrik */
 async function viewPengaturan() {
   const s = META.settings;
   setMain(`
-    <div class="page-head"><div><h1>Pengaturan & rubrik</h1><p class="sub">Atur ambang kelolosan, kuota per bidang, dan catatan khusus untuk AI. Perubahan berlaku untuk sesi screening berikutnya.</p></div></div>
-    <div class="grid-2">
-      <section class="panel deco">
-        <h2 class="sub-h" style="font-size:18px;margin-bottom:14px">Ambang kelolosan</h2>
+    <div class="page-head"><div><h1>Pengaturan dan rubrik</h1></div></div>
+    <form id="setForm" novalidate>
+    <div class="grid-2-eq">
+      <section class="panel">
+        <h2 class="panel-title">Ambang kelolosan</h2>
         <div class="field"><label for="tl">Skor minimum “Layak didanai”</label><input id="tl" type="number" min="1" max="100" value="${s.threshold_layak}">
-          <span class="hint">Dikalibrasi dari data riil: pemenang PMW 2025 Batch 2 rata-rata ${META.benchmarks?.overall?.winners?.total_mean ?? "–"}, yang tidak lolos ${META.benchmarks?.overall?.non_winners?.total_mean ?? "–"}.</span></div>
-        <div class="field"><label for="tp">Skor minimum “Dipertimbangkan”</label><input id="tp" type="number" min="0" max="99" value="${s.threshold_pertimbangkan}"></div>
-        <div class="field"><label for="mb">Plafon dana hibah per usaha (Rp) <span class="muted">opsional</span></label><input id="mb" type="number" min="0" value="${s.max_budget ?? ""}" placeholder="Kosongkan bila tidak ada"><span class="hint">Pengajuan di atas plafon ditandai sebagai kesalahan keuangan.</span></div>
-        <h3 class="sub-h" style="margin-top:22px">Kuota penerima per bidang</h3>
-        <p class="hint" style="margin-bottom:10px;font-size:13px;color:var(--ink-3)">Kosongkan bila tanpa kuota. Dengan kuota, hanya proposal “Layak” dengan peringkat teratas yang ditandai “dalam kuota”.</p>
-        <div class="grid-2" style="gap:10px 16px">${META.categories.map((c) => `<div class="field" style="margin:0"><label for="q_${c.key}">${esc(c.label)}</label><input id="q_${c.key}" data-q="${c.key}" type="number" min="0" value="${s.quota?.[c.key] ?? ""}"></div>`).join("")}</div>
+          <p class="bench">Rata-rata pemenang <b>${META.benchmarks?.overall?.winners?.total_mean ?? "–"}</b> · tidak lolos <b>${META.benchmarks?.overall?.non_winners?.total_mean ?? "–"}</b>.</p></div>
+        <div class="field"><label for="tp">Skor minimum “Dipertimbangkan”</label><input id="tp" type="number" min="0" max="99" value="${s.threshold_pertimbangkan}"><span class="hint">Harus lebih kecil dari ambang “Layak didanai”.</span></div>
+        <div class="field"><label for="mb">Plafon dana (Rp) <span class="opt">(opsional)</span></label><input id="mb" type="number" min="0" value="${s.max_budget ?? ""}" placeholder="Kosongkan bila tidak ada"></div>
+        <h3 class="sub-h">Kuota penerima per bidang</h3>
+        <p class="hint sub-hint">Kosongkan bila tanpa kuota.</p>
+        <div class="quota-grid">${META.categories.map((c) => `<div class="field"><label for="q_${c.key}">${esc(t(c.label))}</label><input id="q_${c.key}" data-q="${c.key}" type="number" min="0" value="${s.quota?.[c.key] ?? ""}" placeholder="Tanpa kuota"></div>`).join("")}</div>
       </section>
-      <section class="panel deco">
-        <h2 class="sub-h" style="font-size:18px;margin-bottom:14px">Sensitivitas & catatan untuk AI</h2>
-        <div class="field"><label for="nm">Kemiripan nama orang (%)</label><input id="nm" type="number" min="60" max="100" value="${s.name_match_threshold}"><span class="hint">Makin rendah makin banyak peringatan “nama mirip”.</span></div>
-        <div class="field"><label for="tm">Kemiripan judul/ide usaha (%)</label><input id="tm" type="number" min="50" max="100" value="${s.title_similarity_threshold}"></div>
-        <div class="field"><label for="ci">Catatan khusus UPA untuk AI</label><textarea id="ci" placeholder="Contoh: Tahun ini prioritaskan usaha berbasis bahan baku lokal Jawa Timur.">${esc(s.custom_instructions)}</textarea>
-          <span class="hint">Ditambahkan ke instruksi penilaian. Tidak dapat mengubah aturan dasar (bobot rubrik & pemeriksaan riwayat).</span></div>
-        <button class="btn gold" id="saveS">Simpan pengaturan</button>
+      <section class="panel">
+        <h2 class="panel-title">Sensitivitas dan catatan AI</h2>
+        <div class="field"><label for="nm">Kemiripan nama orang (%)</label><input id="nm" type="number" min="60" max="100" value="${s.name_match_threshold}"></div>
+        <div class="field"><label for="tm">Kemiripan judul usaha (%)</label><input id="tm" type="number" min="50" max="100" value="${s.title_similarity_threshold}"></div>
+        <div class="field"><label for="ci">Catatan untuk AI <span class="opt">(opsional)</span></label><textarea id="ci" placeholder="Contoh: prioritaskan usaha berbasis bahan baku lokal.">${esc(s.custom_instructions)}</textarea></div>
       </section>
     </div>
+    <div class="savebar"><span class="state" id="setState">Semua perubahan tersimpan.</span><button class="btn primary" id="saveS" type="submit" disabled>Simpan pengaturan</button></div>
+    </form>
     <h2 class="sec">Rubrik penilaian (total 100)</h2>
-    <div class="panel flush table-wrap"><table class="rubric-table"><thead><tr><th>Kriteria inti UPA</th><th>Dikembangkan menjadi sub-kriteria</th><th style="text-align:right">Bobot</th></tr></thead><tbody>
-      ${META.criteria.map((c) => `<tr><td style="vertical-align:top"><b style="border-left:4px solid ${c.color};padding-left:9px">${esc(c.label)}</b><div class="cell-sub" style="padding-left:13px">${esc(c.question)}</div></td>
-        <td><ul class="plain" style="padding-left:16px">${c.sub.map((x) => `<li>${esc(x.label)} <span class="muted">(${x.max})</span></li>`).join("")}</ul></td><td class="total" style="vertical-align:top">${c.max}</td></tr>`).join("")}
+    <div class="panel flush table-wrap"><table class="rubric-table"><thead><tr><th>Kriteria</th><th>Sub-kriteria</th><th class="r">Bobot</th></tr></thead><tbody>
+      ${META.criteria.map((c) => `<tr><td><div class="crit-label">${esc(t(c.label))}</div><div class="cell-sub">${esc(t(c.question))}</div></td>
+        <td><ul class="plain">${c.sub.map((x) => `<li>${esc(t(x.label))} <span class="muted">(${x.max})</span></li>`).join("")}</ul></td><td class="total num">${c.max}</td></tr>`).join("")}
     </tbody></table></div>`);
-  $("#saveS").addEventListener("click", async () => {
+
+  setChatContext({}, "Pengaturan");
+  const form = $("#setForm"), btn = $("#saveS"), state = $("#setState");
+  const snap = () => JSON.stringify([...form.querySelectorAll("input,textarea,select")].map((el) => [el.id, el.value]));
+  let init = snap();
+  const sync = () => {
+    const d = snap() !== init;
+    btn.disabled = !d;
+    state.textContent = d ? "Ada perubahan belum disimpan." : "Semua perubahan tersimpan.";
+    state.classList.toggle("dirty", d);
+  };
+  form.addEventListener("input", sync);
+  form.addEventListener("change", sync);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
     const quota = {}; $$("[data-q]").forEach((i) => { if (i.value) quota[i.dataset.q] = +i.value; });
+    btn.disabled = true;
     try {
       await jpost("/settings", {
         threshold_layak: +$("#tl").value, threshold_pertimbangkan: +$("#tp").value, quota,
         max_budget: $("#mb").value ? +$("#mb").value : null, name_match_threshold: +$("#nm").value,
         title_similarity_threshold: +$("#tm").value, custom_instructions: $("#ci").value,
       }, "PUT");
-      toast("Pengaturan disimpan."); await refreshMeta();
-    } catch (e) { toast(e.message, true); }
+      toast("Pengaturan disimpan."); await refreshMeta(); init = snap(); sync();
+    } catch (e) { toast(e.message, true); sync(); }
   });
+}
+
+/* ------------------------------------------------------------------ Kelola pengguna (Admin) */
+async function viewPengguna() {
+  const data = await api("/users");
+  const pending = data.items.filter((u) => u.status === "pending");
+  const others = data.items.filter((u) => u.status !== "pending");
+  const filter = { q: "", role: "", status: "" };
+  const statusBadge = (st) => {
+    if (st === "active") return `<span class="badge v-layak">Aktif</span>`;
+    if (st === "pending") return `<span class="badge v-pertimbangkan">Menunggu</span>`;
+    return `<span class="badge v-tidak_layak">Nonaktif</span>`;
+  };
+  setMain(`
+    <div class="page-head">
+      <div><h1>Kelola pengguna</h1><p class="sub">Setujui pendaftar baru, atur peran Admin/Reviewer, atau tambahkan akun panitia secara langsung.</p></div>
+      <div class="head-actions"><button class="btn primary" id="addUserBtn">Tambah pengguna</button></div>
+    </div>
+    ${pending.length ? `
+      <section class="panel pending-panel" style="margin-bottom:var(--s5)" aria-labelledby="pend-h">
+        <h2 id="pend-h" class="panel-title">Menunggu persetujuan (${pending.length})</h2>
+        ${pending.map((u) => `<div class="pending-row">
+          <div><div class="cell-title">${esc(u.full_name)}</div><div class="cell-sub">@${esc(u.username)}${u.email ? ` · ${esc(u.email)}` : ""} · Mendaftar ${esc(fdate(u.created_at))}</div></div>
+          <div class="pending-acts">
+            <button class="btn primary sm" data-approve="${u.id}" data-role="reviewer">Setujui Reviewer</button>
+            <button class="btn sm" data-approve="${u.id}" data-role="admin">Jadikan Admin</button>
+            <button class="btn text danger sm" data-reject="${u.id}">Tolak</button>
+          </div>
+        </div>`).join("")}
+      </section>
+    ` : ""}
+    <div class="toolbar">
+      <div class="grow"><input id="uq" type="search" placeholder="Cari nama, username, atau email" aria-label="Cari pengguna"></div>
+      <select id="urf" aria-label="Saring peran">
+        <option value="">Semua peran</option>
+        <option value="admin">Admin</option>
+        <option value="reviewer">Reviewer</option>
+      </select>
+      <select id="usf" aria-label="Saring status">
+        <option value="">Semua status</option>
+        <option value="active">Aktif</option>
+        <option value="disabled">Nonaktif</option>
+      </select>
+      <span class="count" id="ucount" aria-live="polite"></span>
+    </div>
+    <div class="panel flush">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Nama</th><th>Username &amp; Email</th><th>Peran</th><th>Status</th><th>Terdaftar</th><th></th></tr></thead>
+          <tbody id="ub"></tbody>
+        </table>
+      </div>
+      <div id="pu-pager"></div>
+    </div>`);
+
+  setChatContext({}, "Kelola pengguna");
+  const reload = async () => { await refreshMeta(); renderRail({ name: "pengguna" }); await viewPengguna(); };
+
+  const per = 10;
+  let page = 1;
+  const draw = () => {
+    const q = filter.q.toLowerCase();
+    const rows = others.filter((u) =>
+      (!filter.role || u.role === filter.role) &&
+      (!filter.status || u.status === filter.status) &&
+      (!q || `${u.full_name} ${u.username} ${u.email || ""}`.toLowerCase().includes(q))
+    );
+    const totalPages = Math.max(1, Math.ceil(rows.length / per));
+    page = Math.min(page, totalPages);
+    const slice = rows.slice((page - 1) * per, page * per);
+    const filtered = !!(filter.q || filter.role || filter.status);
+    $("#ucount").textContent = filtered ? `${rows.length} dari ${others.length} pengguna` : `${others.length} pengguna`;
+    $("#ub").innerHTML = slice.map((u) => {
+      const self = u.id === AUTH.user?.id;
+      return `<tr>
+        <td><div class="cell-title">${esc(u.full_name)}${self ? ` <span class="override-tag">(Anda)</span>` : ""}</div></td>
+        <td><div class="num">@${esc(u.username)}</div>${u.email ? `<div class="cell-sub">${esc(u.email)}</div>` : ""}</td>
+        <td><span class="tag">${u.role === "admin" ? "Admin" : "Reviewer"}</span></td>
+        <td>${statusBadge(u.status)}</td>
+        <td class="small muted">${esc(fdate(u.created_at))}</td>
+        <td class="row-actions">
+          ${!self ? `
+            <button class="btn text sm" data-role-toggle="${u.id}" data-next-role="${u.role === "admin" ? "reviewer" : "admin"}">${u.role === "admin" ? "Jadikan Reviewer" : "Jadikan Admin"}</button>
+            <button class="btn text sm" data-status-toggle="${u.id}" data-next-status="${u.status === "active" ? "disabled" : "active"}">${u.status === "active" ? "Nonaktifkan" : "Aktifkan"}</button>
+            <button class="btn text sm" data-reset-pw="${u.id}" data-uname="${esc(u.username)}">Reset sandi</button>
+            <button class="btn text danger sm" data-del-user="${u.id}" data-uname="${esc(u.full_name)}">Hapus</button>
+          ` : `<span class="small muted">–</span>`}
+        </td>
+      </tr>`;
+    }).join("") || `<tr><td colspan="6" class="empty">${others.length ? "Tidak ada pengguna yang cocok dengan filter." : "Belum ada pengguna aktif."}</td></tr>`;
+
+    $("#pu-pager").innerHTML = pagerHtml(page, per, rows.length, "data-pu");
+    $$("#pu-pager [data-pu]").forEach((b) => b.addEventListener("click", () => { page = +b.dataset.pu; draw(); }));
+    $$("[data-role-toggle]").forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await jpost(`/users/${b.dataset.roleToggle}`, { role: b.dataset.nextRole }, "PATCH");
+        toast("Peran pengguna diperbarui."); await reload();
+      } catch (e) { toast(e.message, true); }
+    }));
+    $$("[data-status-toggle]").forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await jpost(`/users/${b.dataset.statusToggle}`, { status: b.dataset.nextStatus }, "PATCH");
+        toast("Status pengguna diperbarui."); await reload();
+      } catch (e) { toast(e.message, true); }
+    }));
+    $$("[data-reset-pw]").forEach((b) => b.addEventListener("click", () => dialogResetPassword(+b.dataset.resetPw, b.dataset.uname)));
+    $$("[data-del-user]").forEach((b) => b.addEventListener("click", async () => {
+      if (await confirmDialog("Hapus pengguna ini?", `Akun ${b.dataset.uname} akan dihapus permanen.`)) {
+        try { await api(`/users/${b.dataset.delUser}`, { method: "DELETE" }); toast("Pengguna dihapus."); await reload(); }
+        catch (e) { toast(e.message, true); }
+      }
+    }));
+  };
+  draw();
+
+  $("#uq").addEventListener("input", (e) => { filter.q = e.target.value; page = 1; draw(); });
+  $("#urf").addEventListener("change", (e) => { filter.role = e.target.value; page = 1; draw(); });
+  $("#usf").addEventListener("change", (e) => { filter.status = e.target.value; page = 1; draw(); });
+  $("#addUserBtn").addEventListener("click", () => dialogAddUser(reload));
+  $$("[data-approve]").forEach((b) => b.addEventListener("click", async () => {
+    try {
+      await jpost(`/users/${b.dataset.approve}`, { status: "active", role: b.dataset.role }, "PATCH");
+      toast("Pengguna disetujui."); await reload();
+    } catch (e) { toast(e.message, true); }
+  }));
+  $$("[data-reject]").forEach((b) => b.addEventListener("click", async () => {
+    if (await confirmDialog("Tolak pendaftaran ini?", "Akun pendaftar akan dihapus.", "Tolak")) {
+      try { await api(`/users/${b.dataset.reject}`, { method: "DELETE" }); toast("Pendaftaran ditolak."); await reload(); }
+      catch (e) { toast(e.message, true); }
+    }
+  }));
+}
+
+function dialogAddUser(onDone) {
+  const d = $("#dlg");
+  d.innerHTML = `<h3>Tambah pengguna</h3>
+    <p>Akun yang dibuat Admin langsung aktif dan dapat digunakan untuk masuk.</p>
+    <div class="field"><label for="nu_n">Nama lengkap</label><input id="nu_n" type="text" placeholder="Nama panitia / admin"></div>
+    <div class="field"><label for="nu_u">Username</label><input id="nu_u" type="text" placeholder="huruf kecil, angka, titik, atau _"></div>
+    <div class="field"><label for="nu_e">Email</label><input id="nu_e" type="email" placeholder="nama@kampus.ac.id"></div>
+    <div class="field"><label for="nu_r">Peran</label><select id="nu_r"><option value="reviewer">Reviewer / Panitia</option><option value="admin">Admin</option></select></div>
+    <div class="field"><label for="nu_p">Kata sandi awal</label><input id="nu_p" type="password" placeholder="Minimal 8 karakter"></div>
+    <div class="actions"><button class="btn" id="nux">Batal</button><button class="btn primary" id="nuo">Tambah</button></div>`;
+  enhanceSelects(d);
+  enhancePasswords(d);
+  d.showModal();
+  $("#nux").onclick = () => d.close();
+  $("#nuo").onclick = async () => {
+    const body = { full_name: $("#nu_n").value.trim(), username: $("#nu_u").value.trim(), email: $("#nu_e").value.trim(), role: $("#nu_r").value, password: $("#nu_p").value };
+    if (!body.full_name || !body.username || !body.email || !body.password) { toast("Semua kolom wajib diisi.", true); return; }
+    try {
+      await jpost("/users", body);
+      d.close(); toast("Pengguna ditambahkan."); await onDone();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+/* ------------------------------------------------------------------ Profil akun */
+async function viewProfil() {
+  const u = AUTH.user;
+  setMain(`
+    <div class="page-head">
+      <div>
+        <h1>Profil akun</h1>
+        <div class="meta"><span><b>@${esc(u.username)}</b></span><span>Peran <b>${u.role === "admin" ? "Admin" : "Reviewer"}</b></span><span>Terdaftar ${esc(fdate(u.created_at))}</span></div>
+      </div>
+      <div class="head-actions">
+        <button class="btn danger" id="profLogout" type="button">Keluar</button>
+      </div>
+    </div>
+    <div class="grid-2-eq">
+      <section class="panel" aria-labelledby="prof-h">
+        <h2 id="prof-h" class="panel-title">Informasi akun</h2>
+        <form id="profForm" novalidate>
+          <div class="field"><label for="pf_u">Username</label><input id="pf_u" type="text" value="${esc(u.username)}" disabled><span class="hint">Username tidak dapat diubah.</span></div>
+          <div class="field"><label for="pf_n">Nama lengkap</label><input id="pf_n" type="text" value="${esc(u.full_name)}" required></div>
+          <div class="field"><label for="pf_e">Email</label><input id="pf_e" type="email" value="${esc(u.email || "")}" required placeholder="nama@kampus.ac.id"></div>
+          <button class="btn primary" id="pfSave" type="submit">Simpan perubahan</button>
+        </form>
+      </section>
+      <section class="panel" aria-labelledby="pw-h">
+        <h2 id="pw-h" class="panel-title">Ganti kata sandi</h2>
+        <form id="pwForm" novalidate>
+          <div class="field"><label for="pw_cur">Kata sandi saat ini</label><input id="pw_cur" type="password" autocomplete="current-password" required></div>
+          <div class="field"><label for="pw_new">Kata sandi baru</label><input id="pw_new" type="password" autocomplete="new-password" required placeholder="Minimal 8 karakter"></div>
+          <div class="field"><label for="pw_new2">Ulangi kata sandi baru</label><input id="pw_new2" type="password" autocomplete="new-password" required></div>
+          <button class="btn primary" id="pwSave" type="submit">Perbarui kata sandi</button>
+        </form>
+      </section>
+    </div>`);
+
+  setChatContext({}, "Profil");
+  $("#profLogout").addEventListener("click", logout);
+
+  $("#profForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const full_name = $("#pf_n").value.trim();
+    const email = $("#pf_e").value.trim();
+    if (!full_name || !email) { toast("Nama lengkap dan email wajib diisi.", true); return; }
+    const btn = $("#pfSave");
+    btn.disabled = true;
+    try {
+      const res = await jpost("/auth/profile", { full_name, email }, "PATCH");
+      AUTH.user = res.user;
+      toast("Profil diperbarui.");
+      await viewProfil();
+    } catch (er) { toast(er.message, true); btn.disabled = false; }
+  });
+
+  $("#pwForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cur = $("#pw_cur").value, nw = $("#pw_new").value, nw2 = $("#pw_new2").value;
+    if (!cur || !nw) { toast("Isi semua kolom kata sandi.", true); return; }
+    if (nw.length < 8) { toast("Kata sandi baru minimal 8 karakter.", true); return; }
+    if (nw !== nw2) { toast("Konfirmasi kata sandi tidak cocok.", true); return; }
+    const btn = $("#pwSave");
+    btn.disabled = true;
+    try {
+      await jpost("/auth/change-password", { current_password: cur, new_password: nw });
+      toast("Kata sandi berhasil diperbarui.");
+      $("#pwForm").reset();
+    } catch (er) { toast(er.message, true); }
+    finally { btn.disabled = false; }
+  });
+}
+
+function dialogResetPassword(uid, uname) {
+  const d = $("#dlg");
+  d.innerHTML = `<h3>Reset kata sandi</h3>
+    <p>Masukkan kata sandi baru untuk <b>@${esc(uname)}</b>.</p>
+    <div class="field"><label for="rp_in">Kata sandi baru</label><input id="rp_in" type="password" placeholder="Minimal 8 karakter"></div>
+    <div class="actions"><button class="btn" id="rpx">Batal</button><button class="btn primary" id="rpo">Simpan</button></div>`;
+  enhancePasswords(d);
+  d.showModal();
+  $("#rpx").onclick = () => d.close();
+  $("#rpo").onclick = async () => {
+    const pw = $("#rp_in").value;
+    if (pw.length < 8) { toast("Kata sandi minimal 8 karakter.", true); return; }
+    try {
+      await jpost(`/users/${uid}`, { password: pw }, "PATCH");
+      d.close(); toast("Kata sandi berhasil direset.");
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+/* ------------------------------------------------------------------ Asisten AI */
+function setChatContext(ctx, label) {
+  chatState.ctx = ctx || {};
+  chatState.ctxLabel = label || "Umum";
+  if (chatState.open) renderChat();
+}
+
+function toggleChat(force) {
+  chatState.open = typeof force === "boolean" ? force : !chatState.open;
+  $("#chatDrawer").hidden = !chatState.open;
+  $("#openChat")?.setAttribute("aria-expanded", chatState.open);
+  if (chatState.open) {
+    renderChat();
+    $("#chatIn")?.focus();
+  }
+}
+
+function chatPrompts() {
+  if (chatState.ctx.proposal_id) return ["Ringkas proposal ini", "Apa kelemahan utamanya?", "Cek verifikasi keuangan"];
+  if (chatState.ctx.screening_id) return ["Ringkas sesi ini", "Bandingkan proposal teratas", "Proposal mana yang perlu perhatian?"];
+  return ["Bobot rubrik penilaian", "Ambang kelolosan saat ini", "Ringkasan data screening"];
+}
+
+function renderChat() {
+  const el = $("#chatDrawer");
+  const prompts = chatPrompts();
+  el.innerHTML = `
+    <div class="chat-head">
+      <div><b>Asisten AI</b><span class="chat-ctx" title="${esc(chatState.ctxLabel)}">${esc(chatState.ctxLabel)}</span></div>
+      <div class="chat-acts">
+        ${chatState.messages.length ? `<button class="btn text sm" id="chatReset" type="button">Reset</button>` : ""}
+        <button class="btn text sm" id="chatClose" type="button" aria-label="Tutup asisten AI">Tutup</button>
+      </div>
+    </div>
+    <div class="chat-log" id="chatLog">
+      ${chatState.messages.length
+        ? chatState.messages.map((m) => `<div class="chat-msg ${m.role}">${esc(m.content)}</div>`).join("")
+        : `<div class="chat-empty"><p>Pertanyaan cepat:</p>
+            <div class="chat-quick">${prompts.map((p) => `<button type="button" data-qprompt="${esc(p)}">${esc(p)}</button>`).join("")}</div></div>`}
+      ${chatState.busy ? `<div class="chat-msg assistant"><span class="spin"></span>Menjawab…</div>` : ""}
+    </div>
+    <form class="chat-form" id="chatForm">
+      <input id="chatIn" type="text" placeholder="Tulis pertanyaan…" autocomplete="off" ${chatState.busy ? "disabled" : ""}>
+      <button class="btn primary" type="submit" ${chatState.busy ? "disabled" : ""}>Kirim</button>
+    </form>`;
+  const log = $("#chatLog");
+  log.scrollTop = log.scrollHeight;
+  $("#chatClose").addEventListener("click", () => toggleChat(false));
+  $("#chatReset")?.addEventListener("click", () => { chatState.messages = []; renderChat(); $("#chatIn")?.focus(); });
+  $$("[data-qprompt]", el).forEach((b) => b.addEventListener("click", () => sendChat(b.dataset.qprompt)));
+  $("#chatForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const v = $("#chatIn").value.trim();
+    if (v) sendChat(v);
+  });
+}
+
+async function sendChat(text) {
+  if (chatState.busy || !text.trim()) return;
+  const history = chatState.messages.slice(-8);
+  chatState.messages.push({ role: "user", content: text.trim() });
+  chatState.busy = true;
+  renderChat();
+  try {
+    const res = await jpost("/chat", { message: text.trim(), history, context: chatState.ctx });
+    chatState.messages.push({ role: "assistant", content: t(res.reply || "") });
+  } catch (e) {
+    chatState.messages.push({ role: "assistant", content: `Gagal memproses pertanyaan: ${e.message}` });
+  } finally {
+    chatState.busy = false;
+    renderChat();
+    $("#chatIn")?.focus();
+  }
 }

@@ -1,7 +1,8 @@
-"""Lapisan data SQLite (tanpa ORM supaya mudah dipasang & dibaca)."""
+"""Lapisan data SQLite / Supabase PostgreSQL (tanpa ORM supaya mudah dipasang dan dibaca)."""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ from . import config
 
 _lock = threading.RLock()
 
-SCHEMA = """
+SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
@@ -47,7 +48,7 @@ CREATE TABLE IF NOT EXISTS proposals (
     screening_id INTEGER NOT NULL REFERENCES screenings(id) ON DELETE CASCADE,
     filename TEXT NOT NULL,
     file_path TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'queued',   -- queued | processing | done | error
+    status TEXT NOT NULL DEFAULT 'queued',
     stage TEXT,
     error TEXT,
     result_json TEXT,
@@ -59,7 +60,116 @@ CREATE TABLE IF NOT EXISTS proposals (
     finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_prop_scr ON proposals(screening_id);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    email TEXT UNIQUE,
+    full_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'reviewer',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    approved_at TEXT,
+    approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    event TEXT NOT NULL,
+    actor_id INTEGER,
+    actor_username TEXT,
+    ip TEXT,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
 """
+
+PG_SCHEMA_STMTS = [
+    """CREATE TABLE IF NOT EXISTS batches (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        period TEXT,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS winners (
+        id SERIAL PRIMARY KEY,
+        batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+        kategori TEXT,
+        nama_usaha TEXT NOT NULL,
+        nama_ketua TEXT NOT NULL,
+        npm TEXT,
+        prodi TEXT,
+        anggota_json TEXT NOT NULL DEFAULT '[]'
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_winners_npm ON winners(npm)",
+    """CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS screenings (
+        id SERIAL PRIMARY KEY,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        settings_json TEXT NOT NULL DEFAULT '{}'
+    )""",
+    """CREATE TABLE IF NOT EXISTS proposals (
+        id SERIAL PRIMARY KEY,
+        screening_id INTEGER NOT NULL REFERENCES screenings(id) ON DELETE CASCADE,
+        filename TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        stage TEXT,
+        error TEXT,
+        result_json TEXT,
+        total_score DOUBLE PRECISION,
+        verdict TEXT,
+        final_verdict TEXT,
+        final_note TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_prop_scr ON proposals(screening_id)",
+    """CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        email TEXT UNIQUE,
+        full_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'reviewer',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL,
+        approved_at TEXT,
+        approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+    )""",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email)",
+    """CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
+    """CREATE TABLE IF NOT EXISTS audit_logs (
+        id SERIAL PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        event TEXT NOT NULL,
+        actor_id INTEGER,
+        actor_username TEXT,
+        ip TEXT,
+        detail TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at)",
+]
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "threshold_layak": 75,
@@ -76,8 +186,36 @@ def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def backend_name() -> str:
+    return "postgres" if config.use_postgres() else "sqlite"
+
+
+def _to_pg(sql: str) -> str:
+    return sql.replace("?", "%s")
+
+
 @contextmanager
 def conn():
+    if config.use_postgres():
+        import psycopg
+        from psycopg.rows import dict_row
+
+        c = psycopg.connect(
+            config.DATABASE_URL,
+            row_factory=dict_row,
+            prepare_threshold=None,
+            connect_timeout=15,
+        )
+        try:
+            yield c
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        finally:
+            c.close()
+        return
+
     with _lock:
         c = sqlite3.connect(config.DB_PATH, check_same_thread=False, timeout=30)
         c.row_factory = sqlite3.Row
@@ -91,12 +229,22 @@ def conn():
 
 def init() -> None:
     with conn() as c:
-        c.executescript(SCHEMA)
-        c.execute("PRAGMA journal_mode = WAL")
+        if config.use_postgres():
+            for stmt in PG_SCHEMA_STMTS:
+                c.execute(stmt)
+        else:
+            c.executescript(SQLITE_SCHEMA)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+            if "email" not in cols:
+                c.execute("ALTER TABLE users ADD COLUMN email TEXT")
+            c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email)")
+            c.execute("PRAGMA journal_mode = WAL")
 
 
 def rows(sql: str, params: Iterable = ()) -> list[dict]:
     with conn() as c:
+        if config.use_postgres():
+            return list(c.execute(_to_pg(sql), tuple(params)).fetchall())
         return [dict(r) for r in c.execute(sql, tuple(params)).fetchall()]
 
 
@@ -107,6 +255,20 @@ def one(sql: str, params: Iterable = ()) -> dict | None:
 
 def execute(sql: str, params: Iterable = ()) -> int:
     with conn() as c:
+        if config.use_postgres():
+            pg_sql = _to_pg(sql)
+            wants_id = (
+                bool(re.match(r"^\s*INSERT\s+INTO\s+", pg_sql, re.I))
+                and not re.match(r"^\s*INSERT\s+INTO\s+(?:settings|sessions)\b", pg_sql, re.I)
+                and "RETURNING" not in pg_sql.upper()
+            )
+            if wants_id:
+                pg_sql = pg_sql.rstrip().rstrip(";") + " RETURNING id"
+            cur = c.execute(pg_sql, tuple(params))
+            if wants_id:
+                row = cur.fetchone()
+                return int(row["id"]) if row else 0
+            return cur.rowcount or 0
         cur = c.execute(sql, tuple(params))
         return cur.lastrowid
 
@@ -124,14 +286,15 @@ def get_settings() -> dict:
 
 def save_settings(new: dict) -> dict:
     allowed = set(DEFAULT_SETTINGS)
+    sql = (
+        "INSERT INTO settings(key, value) VALUES(?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )
     with conn() as c:
+        stmt = _to_pg(sql) if config.use_postgres() else sql
         for k, v in new.items():
             if k in allowed:
-                c.execute(
-                    "INSERT INTO settings(key,value) VALUES(?,?) "
-                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (k, json.dumps(v)),
-                )
+                c.execute(stmt, (k, json.dumps(v)))
     return get_settings()
 
 

@@ -19,6 +19,20 @@ FILLS = {
 }
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_cell(val):
+    """Cegah Excel/CSV Formula Injection (OWASP A03) pada sel bertipe teks."""
+    if isinstance(val, str) and val and val[0] in _FORMULA_PREFIXES:
+        return "'" + val
+    return val
+
+
+def _append_safe(ws, values: list) -> None:
+    ws.append([_safe_cell(v) for v in values])
+
+
 def _header(ws, row: int, labels: list[str]) -> None:
     for i, lbl in enumerate(labels, start=1):
         c = ws.cell(row=row, column=i, value=lbl)
@@ -42,7 +56,7 @@ def build_workbook(view: dict) -> bytes:
     ws.title = "Hasil Screening"
     ws["A1"] = f"HASIL SCREENING PROPOSAL PMW — {cat_label.upper()}"
     ws["A1"].font = Font(bold=True, size=14)
-    ws["A2"] = f"{view['title']}  |  dibuat {view['created_at']}  |  mesin: {'AI' if view['engine']=='ai' else 'Heuristik (demo)'}"
+    ws["A2"] = _safe_cell(f"{view['title']}  |  dibuat {view['created_at']}  |  mesin: {'AI' if view['engine']=='ai' else 'Heuristik (demo)'}")
     ws["A3"] = "Catatan: rekomendasi AI adalah alat bantu; keputusan akhir ada pada panitia UPAPKK."
     ws["A3"].font = Font(italic=True, color="666666")
     labels = ["PERINGKAT", "NAMA USAHA", "NAMA KETUA", "NPM", "PRODI"] + [
@@ -53,13 +67,13 @@ def build_workbook(view: dict) -> bytes:
     for it in sorted(items, key=lambda x: (x.get("rank") or 9999)):
         res = it.get("result")
         if not res:
-            ws.append([None, it["filename"], "-", "-", "-"] + [None] * 5 + [None, "Gagal diproses", None, None, it.get("error"), it["filename"]])
+            _append_safe(ws, [None, it["filename"], "-", "-", "-"] + [None] * 5 + [None, "Gagal diproses", None, None, it.get("error"), it["filename"]])
         else:
             idn = res["identitas"]
             crit = {c["key"]: c["skor"] for c in res["skor"]["kriteria"]}
             warn = "; ".join(w["text"] for w in res["peringatan"] if w["level"] in ("danger", "warn"))[:400]
             final = VERDICTS.get(it.get("final_verdict") or "", "") if it.get("final_verdict") else "(mengikuti AI)"
-            ws.append([
+            _append_safe(ws, [
                 it.get("rank"), idn["nama_usaha"], idn["nama_ketua"], idn.get("npm_ketua"), idn.get("program_studi"),
                 *[crit[c["key"]] for c in CRITERIA], res["skor"]["total"],
                 res["rekomendasi"]["label"], final, it.get("final_note"), warn, it["filename"],
@@ -84,9 +98,9 @@ def build_workbook(view: dict) -> bytes:
             continue
         ms = res["riwayat"]["matches"]
         if not ms:
-            h.append([res["identitas"]["nama_usaha"], res["identitas"]["nama_ketua"], "BERSIH", "-", "-", "-", "-", "Tidak ditemukan kecocokan dengan penerima dana sebelumnya."])
+            _append_safe(h, [res["identitas"]["nama_usaha"], res["identitas"]["nama_ketua"], "BERSIH", "-", "-", "-", "-", "Tidak ditemukan kecocokan dengan penerima dana sebelumnya."])
         for m in ms:
-            h.append([res["identitas"]["nama_usaha"], res["identitas"]["nama_ketua"],
+            _append_safe(h, [res["identitas"]["nama_usaha"], res["identitas"]["nama_ketua"],
                       "GUGUR" if m["level"] == "hard" else "VERIFIKASI", m["type"], m["role"],
                       f"{m['winner']['nama_ketua']} ({m['winner']['batch']})", m["winner"]["nama_usaha"], m["reason"]])
     _widths(h, [38, 26, 13, 10, 20, 40, 44, 90])
@@ -103,7 +117,7 @@ def build_workbook(view: dict) -> bytes:
             continue
         for c in res["skor"]["kriteria"]:
             for s in c["sub"]:
-                d.append([res["identitas"]["nama_usaha"], c["label"], s["label"], s["skor"], s["max"], s["bukti"], s["alasan"]])
+                _append_safe(d, [res["identitas"]["nama_usaha"], c["label"], s["label"], s["skor"], s["max"], s["bukti"], s["alasan"]])
     _widths(d, [38, 20, 48, 8, 8, 60, 80])
     for row in d.iter_rows(min_row=2):
         for c in row:
@@ -117,7 +131,7 @@ def build_workbook(view: dict) -> bytes:
         if not res:
             continue
         for c in res["keuangan"]["checks"]:
-            f.append([res["identitas"]["nama_usaha"], c["label"], {"ok": "SESUAI", "fail": "SALAH", "warn": "PERHATIAN", "na": "TIDAK ADA DATA"}[c["status"]], c["detail"]])
+            _append_safe(f, [res["identitas"]["nama_usaha"], c["label"], {"ok": "SESUAI", "fail": "SALAH", "warn": "PERHATIAN", "na": "TIDAK ADA DATA"}[c["status"]], c["detail"]])
     _widths(f, [38, 32, 16, 110])
 
     buf = io.BytesIO()
