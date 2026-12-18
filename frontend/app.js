@@ -347,6 +347,7 @@ function showAuthScreen(tab = "login", banner = null) {
       const res = await jpost("/auth/login", { username, password });
       AUTH.user = res.user;
       AUTH.hasUsers = true;
+      _metaAt = 0;
       $("#authScreen").hidden = true;
       $("#shell").hidden = false;
       await route();
@@ -466,8 +467,11 @@ function renderRail(route) {
   $("#engineBanner").innerHTML = "";
   $("#openChat").addEventListener("click", () => { setMenu(false); toggleChat(); });
 }
-async function refreshMeta() {
+let _metaAt = 0;
+async function refreshMeta(force = true) {
+  if (!force && META && (Date.now() - _metaAt) < 30000) return;
   META = await api("/meta");
+  _metaAt = Date.now();
   if (META.user) AUTH.user = META.user;
 }
 
@@ -495,7 +499,7 @@ async function route() {
   setMenu(false);
   const r = parseRoute();
   try {
-    await refreshMeta();
+    await refreshMeta(false);
     if ((r.name === "pengaturan" || r.name === "pengguna") && !isAdmin()) {
       toast("Halaman ini khusus Admin.", true);
       location.hash = "#/";

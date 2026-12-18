@@ -6,6 +6,7 @@ import hmac
 import re
 import secrets
 import threading
+import time
 from datetime import datetime, timedelta
 
 from fastapi import Depends, HTTPException, Request, Response
@@ -18,6 +19,16 @@ VALID_STATUSES = ("active", "pending", "disabled")
 _USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,39}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _register_lock = threading.Lock()
+_cache_lock = threading.Lock()
+_session_cache: dict[str, tuple[float, dict]] = {}
+_SESSION_CACHE_TTL = 15.0
+
+
+def _invalidate_user_cache(user_id: int) -> None:
+    with _cache_lock:
+        stale = [k for k, (_, u) in _session_cache.items() if u.get("id") == user_id]
+        for k in stale:
+            _session_cache.pop(k, None)
 
 
 # --------------------------------------------------------------------------- password hashing
@@ -123,10 +134,14 @@ def create_session(user_id: int) -> str:
 
 def delete_session(raw: str | None) -> None:
     if raw:
-        db.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(raw),))
+        th = _token_hash(raw)
+        with _cache_lock:
+            _session_cache.pop(th, None)
+        db.execute("DELETE FROM sessions WHERE token_hash = ?", (th,))
 
 
 def delete_user_sessions(user_id: int) -> None:
+    _invalidate_user_cache(user_id)
     db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
 
@@ -137,7 +152,7 @@ def set_session_cookie(response: Response, request: Request, raw_token: str) -> 
         max_age=config.SESSION_TTL_DAYS * 86400,
         httponly=True,
         samesite="lax",
-        secure=(request.url.scheme == "https"),
+        secure=(request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"),
         path="/",
     )
 
@@ -160,18 +175,27 @@ def get_optional_user(request: Request) -> dict | None:
     raw = _extract_token(request)
     if not raw:
         return None
+    th = _token_hash(raw)
+    now_ts = time.monotonic()
+    with _cache_lock:
+        hit = _session_cache.get(th)
+        if hit and now_ts < hit[0]:
+            return dict(hit[1])
     row = db.one(
         "SELECT u.id, u.username, u.email, u.full_name, u.role, u.status, u.created_at, u.approved_at, s.expires_at "
         "FROM sessions s JOIN users u ON u.id = s.user_id "
         "WHERE s.token_hash = ?",
-        (_token_hash(raw),),
+        (th,),
     )
     if not row:
         return None
     if row["expires_at"] <= db.now() or row["status"] != "active":
         delete_session(raw)
         return None
-    return _public_user(row)
+    pub = _public_user(row)
+    with _cache_lock:
+        _session_cache[th] = (now_ts + _SESSION_CACHE_TTL, pub)
+    return dict(pub)
 
 
 def get_current_user(request: Request) -> dict:
@@ -269,6 +293,7 @@ def update_profile(user_id: int, full_name: str, email: str) -> dict:
         if other:
             raise HTTPException(409, f"Email “{em}” sudah digunakan akun lain.")
         db.execute("UPDATE users SET full_name = ?, email = ? WHERE id = ?", (fn, em, user_id))
+    _invalidate_user_cache(user_id)
     row = db.one("SELECT * FROM users WHERE id = ?", (user_id,))
     return _public_user(row)
 
@@ -339,6 +364,8 @@ def update_user_by_admin(
         )
     if new_status != "active":
         delete_user_sessions(target_id)
+    else:
+        _invalidate_user_cache(target_id)
     updated = db.one("SELECT * FROM users WHERE id = ?", (target_id,))
     return _public_user(updated)
 
