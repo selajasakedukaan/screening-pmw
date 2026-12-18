@@ -302,9 +302,9 @@ function showAuthScreen(tab = "login", banner = null) {
       ${banner ? notice(banner.level || "info", esc(banner.text)) : ""}
       <div id="authErr"></div>
       ${mode === "login" ? `
-        <form id="loginForm" novalidate>
-          <div class="field"><label for="au">Username atau Email</label><input id="au" type="text" autocomplete="username" required placeholder="Contoh: admin atau nama@kampus.ac.id"></div>
-          <div class="field"><label for="ap">Kata sandi</label><input id="ap" type="password" autocomplete="current-password" required placeholder="Masukkan kata sandi"></div>
+        <form id="loginForm" autocomplete="off" novalidate>
+          <div class="field"><label for="au">Username atau Email</label><input id="au" name="username" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="Contoh: admin atau nama@kampus.ac.id"></div>
+          <div class="field"><label for="ap">Kata sandi</label><input id="ap" name="password" type="password" autocomplete="new-password" readonly required placeholder="Masukkan kata sandi"></div>
           <button class="btn primary auth-submit" id="authBtn" type="submit">Masuk</button>
         </form>
       ` : `
@@ -322,6 +322,16 @@ function showAuthScreen(tab = "login", banner = null) {
   syncThemeButtons();
   enhancePasswords(el);
   $$("[data-atab]", el).forEach((b) => b.addEventListener("click", () => showAuthScreen(b.dataset.atab)));
+
+  const loginUser = $("#au");
+  const loginPass = $("#ap");
+  if (loginUser && loginPass) {
+    loginUser.value = "";
+    loginPass.value = "";
+    const unlockPass = () => loginPass.removeAttribute("readonly");
+    loginPass.addEventListener("focus", unlockPass, { once: true });
+    loginPass.addEventListener("pointerdown", unlockPass, { once: true });
+  }
 
   const showErr = (msg) => { $("#authErr").innerHTML = msg ? notice("danger", esc(msg)) : ""; };
 

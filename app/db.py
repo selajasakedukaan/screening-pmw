@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import queue
 import re
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Iterable
@@ -12,6 +14,8 @@ from typing import Any, Iterable
 from . import config
 
 _lock = threading.RLock()
+_pg_pool: queue.LifoQueue = queue.LifoQueue(maxsize=8)
+_PG_MAX_IDLE_SEC = 90.0
 
 SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
@@ -194,26 +198,68 @@ def _to_pg(sql: str) -> str:
     return sql.replace("?", "%s")
 
 
+def _new_pg_conn():
+    import psycopg
+    from psycopg.rows import dict_row
+
+    return psycopg.connect(
+        config.DATABASE_URL,
+        row_factory=dict_row,
+        prepare_threshold=None,
+        connect_timeout=15,
+    )
+
+
+def _borrow_pg_conn():
+    now_ts = time.monotonic()
+    while True:
+        try:
+            c, ts = _pg_pool.get_nowait()
+        except queue.Empty:
+            return _new_pg_conn()
+        if c.closed or (now_ts - ts) > _PG_MAX_IDLE_SEC:
+            try:
+                c.close()
+            except Exception:
+                pass
+            continue
+        return c
+
+
+def _return_pg_conn(c, broken: bool = False) -> None:
+    if broken or c.closed:
+        try:
+            c.close()
+        except Exception:
+            pass
+        return
+    try:
+        _pg_pool.put_nowait((c, time.monotonic()))
+    except queue.Full:
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
 @contextmanager
 def conn():
     if config.use_postgres():
-        import psycopg
-        from psycopg.rows import dict_row
-
-        c = psycopg.connect(
-            config.DATABASE_URL,
-            row_factory=dict_row,
-            prepare_threshold=None,
-            connect_timeout=15,
-        )
+        c = _borrow_pg_conn()
+        broken = False
         try:
             yield c
             c.commit()
         except Exception:
-            c.rollback()
+            try:
+                c.rollback()
+            except Exception:
+                broken = True
+            if c.closed:
+                broken = True
             raise
         finally:
-            c.close()
+            _return_pg_conn(c, broken=broken)
         return
 
     with _lock:
