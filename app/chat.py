@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any, Callable
 
@@ -207,16 +208,35 @@ def _call_llm(message: str, history: list[dict[str, str]], context_text: str) ->
             role = "model" if m["role"] == "assistant" else "user"
             contents.append(types.Content(role=role, parts=[types.Part.from_text(text=m["content"])]))
         contents.append(types.Content(role="user", parts=[types.Part.from_text(text=message)]))
-        resp = client.models.generate_content(
-            model=config.GEMINI_MODEL,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=sys_prompt,
-                temperature=0.2,
-                max_output_tokens=700,
-            ),
+        cfg = types.GenerateContentConfig(
+            system_instruction=sys_prompt,
+            temperature=0.2,
+            max_output_tokens=700,
         )
-        return _clean_amp((resp.text or "").strip())
+
+        fallbacks = [
+            m.strip()
+            for m in os.getenv("GEMINI_FALLBACK_MODELS", "").split(",")
+            if m.strip()
+        ]
+        models = list(dict.fromkeys([config.GEMINI_MODEL, *fallbacks]))
+        last_exc: Exception | None = None
+        for model in models:
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=cfg,
+                )
+                text = _clean_amp((resp.text or "").strip())
+                if text:
+                    return text
+            except Exception as exc:
+                last_exc = exc
+                print(f"[PMW CHAT] Model {model} gagal: {exc}")
+        if last_exc:
+            raise last_exc
+        return None
 
     if prov == "anthropic":
         import anthropic
