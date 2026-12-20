@@ -19,6 +19,7 @@ from app.main import app
 def sec_client():
     with TestClient(app) as c:
         security.limiter.clear()
+        security.flush_audit_queue()
         db.execute("DELETE FROM audit_logs")
         db.execute("DELETE FROM sessions")
         db.execute("DELETE FROM users")
@@ -70,6 +71,64 @@ def test_login_rate_limiting_and_audit_log(sec_client: TestClient):
     assert "register_admin" in events
     assert "login_failed" in events
     assert "login_rate_limited" in events
+
+
+def test_audit_log_filter_search_pagination_and_rbac(sec_client: TestClient):
+    sec_client.post("/api/auth/register", json={
+        "username": "logadmin",
+        "email": "logadmin@upnjatim.ac.id",
+        "full_name": "Log Admin",
+        "password": "StrongPassword123",
+    })
+    # Tambah beberapa log melalui aksi admin
+    r_user = sec_client.post("/api/users", json={
+        "username": "revuser",
+        "email": "revuser@upnjatim.ac.id",
+        "full_name": "Reviewer User",
+        "password": "ReviewerPassword123",
+        "role": "reviewer",
+    })
+    assert r_user.status_code == 200
+    sec_client.put("/api/settings", json={"threshold_layak": 80, "threshold_pertimbangkan": 65})
+
+    # Filter by event
+    filtered = sec_client.get("/api/audit-logs?event=user_created").json()
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["event"] == "user_created"
+    assert "settings_updated" in filtered["events"]
+
+    # Search by detail text
+    searched = sec_client.get("/api/audit-logs?q=revuser").json()
+    assert searched["total"] == 1
+    assert "revuser" in (searched["items"][0]["detail"] or "")
+
+    # Pagination (offset)
+    page1 = sec_client.get("/api/audit-logs?limit=1&offset=0").json()
+    page2 = sec_client.get("/api/audit-logs?limit=1&offset=1").json()
+    assert page1["total"] >= 3
+    assert len(page1["items"]) == 1
+    assert len(page2["items"]) == 1
+    assert page1["items"][0]["id"] != page2["items"][0]["id"]
+
+    # Cursor pagination (fast path: tanpa COUNT & DISTINCT events)
+    cur_p1 = sec_client.get("/api/audit-logs?limit=1&include_total=1&include_events=1").json()
+    assert cur_p1["has_more"] is True
+    assert cur_p1["next_cursor"] == cur_p1["items"][0]["id"]
+    cur_p2 = sec_client.get(
+        f"/api/audit-logs?limit=1&before_id={cur_p1['next_cursor']}&include_total=0&include_events=0"
+    ).json()
+    assert len(cur_p2["items"]) == 1
+    assert cur_p2["items"][0]["id"] < cur_p1["items"][0]["id"]
+    assert "total" not in cur_p2
+    assert "events" not in cur_p2
+
+    # Reviewer tidak boleh mengakses audit logs (403)
+    with TestClient(app) as reviewer:
+        assert reviewer.post("/api/auth/login", json={
+            "username": "revuser",
+            "password": "ReviewerPassword123",
+        }).status_code == 200
+        assert reviewer.get("/api/audit-logs").status_code == 403
 
 
 def test_password_change_revokes_other_sessions(sec_client: TestClient):

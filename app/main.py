@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -58,17 +59,35 @@ app = FastAPI(
     redoc_url="/redoc" if config.DEBUG else None,
     openapi_url="/openapi.json" if config.DEBUG else None,
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
-    """Proteksi CSRF Origin/Referer + header keamanan OWASP pada setiap respons."""
+    """Proteksi CSRF Origin/Referer + header keamanan OWASP + auto-audit aktivitas API."""
+    security.reset_request_audit_flag()
     csrf_err = security.check_csrf_origin(request, auth.COOKIE_NAME)
     if csrf_err is not None:
         security.apply_security_headers(request, csrf_err)
         return csrf_err
     response = await call_next(request)
     security.apply_security_headers(request, response)
+
+    # Catat otomatis aksi pengubah state yang belum dicatat eksplisit oleh endpoint
+    path = request.url.path
+    if (
+        path.startswith("/api/")
+        and not path.startswith("/api/audit-logs")
+        and request.method in ("POST", "PUT", "PATCH", "DELETE")
+        and not security.was_request_audited()
+    ):
+        actor = auth.get_optional_user(request)
+        security.audit(
+            "api_activity",
+            actor=actor,
+            ip=security.client_ip(request),
+            detail=f"{request.method} {path} status={response.status_code}",
+        )
     return response
 
 
@@ -90,9 +109,13 @@ def _screening_row(sid: int) -> dict:
 
 
 def build_view(sid: int, full: bool = False) -> dict:
-    scr = _screening_row(sid)
+    with db.conn() as c:
+        scr_rows = security._exec_rows(c, "SELECT * FROM screenings WHERE id = ?", [sid])
+        if not scr_rows:
+            raise HTTPException(404, "Sesi screening tidak ditemukan.")
+        scr = scr_rows[0]
+        props = security._exec_rows(c, "SELECT * FROM proposals WHERE screening_id = ? ORDER BY id", [sid])
     settings = {**db.DEFAULT_SETTINGS, **json.loads(scr["settings_json"] or "{}")}
-    props = db.rows("SELECT * FROM proposals WHERE screening_id = ? ORDER BY id", (sid,))
     items = []
     for p in props:
         items.append({
@@ -287,8 +310,25 @@ def auth_change_password(body: ChangePasswordIn, request: Request, response: Res
 
 
 @app.get("/api/audit-logs")
-def get_audit_logs(limit: int = 100, _: dict = Depends(auth.require_admin)):
-    return {"items": security.recent_audit_logs(limit)}
+def get_audit_logs(
+    limit: int = 20,
+    offset: int = 0,
+    before_id: Optional[int] = None,
+    event: Optional[str] = None,
+    q: Optional[str] = None,
+    include_total: bool = True,
+    include_events: bool = True,
+    _: dict = Depends(auth.require_admin),
+):
+    return security.query_audit_logs(
+        limit=limit,
+        offset=offset,
+        before_id=before_id,
+        event=event,
+        q=q,
+        include_total=include_total,
+        include_events=include_events,
+    )
 
 
 @app.get("/api/users")
@@ -334,7 +374,19 @@ def admin_delete_user(uid: int, request: Request, admin: dict = Depends(auth.req
 @app.get("/api/meta")
 def meta(user: dict = Depends(auth.get_current_user)):
     eng = pipeline.engine_name()
-    counts = {r["category"]: r["n"] for r in db.rows("SELECT category, COUNT(*) n FROM screenings GROUP BY category")}
+    with db.conn() as c:
+        cat_rows = security._exec_rows(c, "SELECT category, COUNT(*) n FROM screenings GROUP BY category", [])
+        batches = security._exec_rows(
+            c,
+            "SELECT b.id, b.name, b.period, b.created_at, COUNT(w.id) AS jumlah "
+            "FROM batches b LEFT JOIN winners w ON w.batch_id = b.id GROUP BY b.id ORDER BY b.id",
+            [],
+        )
+        pending = 0
+        if user["role"] == "admin":
+            prow = security._exec_one(c, "SELECT COUNT(*) AS n FROM users WHERE status = 'pending'", [])
+            pending = int(prow["n"]) if prow else 0
+    counts = {r["category"]: r["n"] for r in cat_rows}
     return {
         "categories": [{"key": k, "label": v["label"], "focus": v["focus"], "screenings": counts.get(k, 0)} for k, v in CATEGORIES.items()],
         "criteria": [{"key": c["key"], "label": c["label"], "max": c["max"], "color": c["color"], "question": c["question"],
@@ -342,11 +394,11 @@ def meta(user: dict = Depends(auth.get_current_user)):
         "verdicts": VERDICTS,
         "limits": {"mb": config.MAX_UPLOAD_MB},
         "engine": {"mode": eng, "provider": config.provider(), "model": config.model_name(), "passes": config.AI_PASSES},
-        "batches": db.batch_summary(),
+        "batches": batches,
         "benchmarks": benchmarks(),
         "settings": db.get_settings(),
         "user": user,
-        "pending_users": auth.pending_count() if user["role"] == "admin" else 0,
+        "pending_users": pending,
     }
 
 
@@ -403,16 +455,20 @@ def list_winners(batch_id: Optional[int] = None, q: Optional[str] = None, katego
 @app.get("/api/winners/audit")
 def audit_winners(_: dict = Depends(auth.get_current_user)):
     """Temukan orang yang sama tercatat lolos di lebih dari satu batch (pelanggaran aturan pendanaan)."""
+    winners = db.all_winners()
     by_npm: dict[str, list[dict]] = {}
-    for w in db.all_winners():
+    tanpa_npm: list[str] = []
+    for w in winners:
         if w.get("npm"):
             by_npm.setdefault(w["npm"], []).append(w)
+        else:
+            tanpa_npm.append(w["nama_usaha"])
     out = []
     for npm, ws in by_npm.items():
         if len({w["batch_id"] for w in ws}) > 1:
             out.append({"npm": npm, "nama_ketua": ws[0]["nama_ketua"],
                         "riwayat": [{"batch": w["batch_name"], "nama_usaha": w["nama_usaha"], "kategori": w["kategori"]} for w in ws]})
-    return {"ganda": out, "tanpa_npm": [w["nama_usaha"] for w in db.all_winners() if not w.get("npm")]}
+    return {"ganda": out, "tanpa_npm": tanpa_npm}
 
 
 @app.post("/api/batches/import")
@@ -454,46 +510,56 @@ class WinnerIn(BaseModel):
 
 
 @app.post("/api/winners")
-def add_winner(body: WinnerIn, _: dict = Depends(auth.require_admin)):
+def add_winner(body: WinnerIn, request: Request, admin: dict = Depends(auth.require_admin)):
     if not db.one("SELECT id FROM batches WHERE id = ?", (body.batch_id,)):
         raise HTTPException(404, "Batch tidak ditemukan.")
     npm = importer.clean_npm(body.npm)
+    nama_usaha = importer.clean_name(body.nama_usaha)
     wid = db.add_winner(body.batch_id, kategori=normalize_category(body.kategori) or body.kategori,
-                        nama_usaha=importer.clean_name(body.nama_usaha), nama_ketua=importer.clean_name(body.nama_ketua),
+                        nama_usaha=nama_usaha, nama_ketua=importer.clean_name(body.nama_ketua),
                         npm=npm, prodi=body.prodi)
+    security.audit("winner_added", actor=admin, ip=security.client_ip(request), detail=f"id={wid} usaha={nama_usaha}")
     return {"id": wid}
 
 
 @app.put("/api/winners/{wid}")
-def update_winner(wid: int, body: WinnerIn, _: dict = Depends(auth.require_admin)):
+def update_winner(wid: int, body: WinnerIn, request: Request, admin: dict = Depends(auth.require_admin)):
     if not db.one("SELECT id FROM winners WHERE id = ?", (wid,)):
         raise HTTPException(404, "Penerima tidak ditemukan.")
     if not db.one("SELECT id FROM batches WHERE id = ?", (body.batch_id,)):
         raise HTTPException(404, "Batch tidak ditemukan.")
+    nama_usaha = importer.clean_name(body.nama_usaha)
     db.execute(
         "UPDATE winners SET batch_id = ?, kategori = ?, nama_usaha = ?, nama_ketua = ?, npm = ?, prodi = ? WHERE id = ?",
         (body.batch_id, normalize_category(body.kategori) or body.kategori,
-         importer.clean_name(body.nama_usaha), importer.clean_name(body.nama_ketua),
+         nama_usaha, importer.clean_name(body.nama_ketua),
          importer.clean_npm(body.npm), body.prodi, wid),
     )
+    security.audit("winner_updated", actor=admin, ip=security.client_ip(request), detail=f"id={wid} usaha={nama_usaha}")
     return {"ok": True}
 
 
 @app.delete("/api/winners/{wid}")
-def delete_winner(wid: int, _: dict = Depends(auth.require_admin)):
+def delete_winner(wid: int, request: Request, admin: dict = Depends(auth.require_admin)):
+    w = db.one("SELECT nama_usaha FROM winners WHERE id = ?", (wid,))
     db.execute("DELETE FROM winners WHERE id = ?", (wid,))
+    if w:
+        security.audit("winner_deleted", actor=admin, ip=security.client_ip(request), detail=f"id={wid} usaha={w['nama_usaha']}")
     return {"ok": True}
 
 
 @app.delete("/api/batches/{bid}")
-def delete_batch(bid: int, _: dict = Depends(auth.require_admin)):
+def delete_batch(bid: int, request: Request, admin: dict = Depends(auth.require_admin)):
+    b = db.one("SELECT name FROM batches WHERE id = ?", (bid,))
     db.execute("DELETE FROM batches WHERE id = ?", (bid,))
+    if b:
+        security.audit("batch_deleted", actor=admin, ip=security.client_ip(request), detail=f"id={bid} batch={b['name']}")
     return {"ok": True}
 
 
 # --------------------------------------------------------------------------- screening
 @app.post("/api/screenings")
-def create_screening(category: str = Form(...), title: str = Form(""), files: list[UploadFile] = File(...), _: dict = Depends(auth.get_current_user)):
+def create_screening(request: Request, category: str = Form(...), title: str = Form(""), files: list[UploadFile] = File(...), user: dict = Depends(auth.get_current_user)):
     if category not in CATEGORIES:
         raise HTTPException(422, "Bidang tidak dikenal.")
     if not files:
@@ -509,15 +575,17 @@ def create_screening(category: str = Form(...), title: str = Form(""), files: li
         raise HTTPException(422, "Tidak ada PDF valid. " + "; ".join(rejected))
     for pid in created:
         pipeline.submit(pid)
+    security.audit("screening_created", actor=user, ip=security.client_ip(request), detail=f"id={sid} title={title} count={len(created)}")
     return {"id": sid, "accepted": len(created), "rejected": rejected}
 
 
 @app.post("/api/screenings/{sid}/files")
-def add_files(sid: int, files: list[UploadFile] = File(...), _: dict = Depends(auth.get_current_user)):
-    _screening_row(sid)
+def add_files(sid: int, request: Request, files: list[UploadFile] = File(...), user: dict = Depends(auth.get_current_user)):
+    scr = _screening_row(sid)
     created, rejected = _save_pdfs(sid, files)
     for pid in created:
         pipeline.submit(pid)
+    security.audit("files_added", actor=user, ip=security.client_ip(request), detail=f"id={sid} title={scr['title']} count={len(created)}")
     return {"accepted": len(created), "rejected": rejected}
 
 
@@ -548,7 +616,7 @@ def get_screening(sid: int, _: dict = Depends(auth.get_current_user)):
 
 
 @app.patch("/api/screenings/{sid}")
-def update_screening(sid: int, body: ScreeningUpdateIn, _: dict = Depends(auth.get_current_user)):
+def update_screening(sid: int, body: ScreeningUpdateIn, request: Request, user: dict = Depends(auth.get_current_user)):
     scr = _screening_row(sid)
     new_title = scr["title"] if body.title is None else body.title.strip()[:200]
     if not new_title:
@@ -557,6 +625,7 @@ def update_screening(sid: int, body: ScreeningUpdateIn, _: dict = Depends(auth.g
     if new_cat not in CATEGORIES:
         raise HTTPException(422, "Bidang tidak dikenal.")
     db.execute("UPDATE screenings SET title = ?, category = ? WHERE id = ?", (new_title, new_cat, sid))
+    security.audit("screening_updated", actor=user, ip=security.client_ip(request), detail=f"id={sid} title={new_title}")
     return {"id": sid, "title": new_title, "category": new_cat}
 
 
@@ -570,10 +639,11 @@ def delete_screening(sid: int, request: Request, admin: dict = Depends(auth.requ
 
 
 @app.get("/api/screenings/{sid}/export")
-def export_screening(sid: int, _: dict = Depends(auth.get_current_user)):
+def export_screening(sid: int, request: Request, user: dict = Depends(auth.get_current_user)):
     view = build_view(sid, full=True)
     data = build_workbook(view)
     fname = re.sub(r"[^\w\-]+", "_", f"Hasil_{CATEGORIES[view['category']]['label']}_{view['id']}") + ".xlsx"
+    security.audit("screening_exported", actor=user, ip=security.client_ip(request), detail=f"id={sid} title={view['title']}")
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
@@ -602,17 +672,23 @@ class DecisionIn(BaseModel):
 
 
 @app.patch("/api/proposals/{pid}/decision")
-def set_decision(pid: int, body: DecisionIn, _: dict = Depends(auth.get_current_user)):
-    _proposal(pid)
+def set_decision(pid: int, body: DecisionIn, request: Request, user: dict = Depends(auth.get_current_user)):
+    p = _proposal(pid)
     if body.final_verdict is not None and body.final_verdict not in ("layak", "pertimbangkan", "tidak_layak", "diskualifikasi"):
         raise HTTPException(422, "Keputusan tidak valid.")
     db.execute("UPDATE proposals SET final_verdict=?, final_note=? WHERE id=?",
                (body.final_verdict, (body.note or "").strip()[:1000] or None, pid))
+    security.audit(
+        "proposal_decision",
+        actor=user,
+        ip=security.client_ip(request),
+        detail=f"id={pid} file={p['filename']} verdict={body.final_verdict or 'ai'}",
+    )
     return {"ok": True}
 
 
 @app.post("/api/proposals/{pid}/retry")
-def retry(pid: int, _: dict = Depends(auth.get_current_user)):
+def retry(pid: int, request: Request, user: dict = Depends(auth.get_current_user)):
     p = _proposal(pid)
     if p["status"] in ("queued", "processing"):
         raise HTTPException(409, "Proposal sedang diproses.")
@@ -620,25 +696,28 @@ def retry(pid: int, _: dict = Depends(auth.get_current_user)):
     # gunakan mesin yang aktif saat ini (mis. setelah API key diisi)
     db.execute("UPDATE screenings SET engine=? WHERE id=?", (pipeline.engine_name(), p["screening_id"]))
     pipeline.submit(pid)
+    security.audit("proposal_retried", actor=user, ip=security.client_ip(request), detail=f"id={pid} file={p['filename']}")
     return {"ok": True}
 
 
 @app.delete("/api/proposals/{pid}")
-def delete_proposal(pid: int, _: dict = Depends(auth.require_admin)):
+def delete_proposal(pid: int, request: Request, admin: dict = Depends(auth.require_admin)):
     p = _proposal(pid)
     safe_path = security.ensure_within_dir(Path(p["file_path"]), config.UPLOAD_DIR)
     safe_path.unlink(missing_ok=True)
     db.execute("DELETE FROM proposals WHERE id = ?", (pid,))
+    security.audit("proposal_deleted", actor=admin, ip=security.client_ip(request), detail=f"id={pid} file={p['filename']}")
     return {"ok": True}
 
 
 @app.get("/api/proposals/{pid}/pdf")
-def proposal_pdf(pid: int, _: dict = Depends(auth.get_current_user)):
+def proposal_pdf(pid: int, request: Request, user: dict = Depends(auth.get_current_user)):
     p = _proposal(pid)
     path = security.ensure_within_dir(Path(p["file_path"]), config.UPLOAD_DIR)
     if not path.exists():
         raise HTTPException(404, "File proposal tidak ditemukan di server.")
     safe_name = pipeline.safe_filename(p["filename"])
+    security.audit("proposal_pdf_viewed", actor=user, ip=security.client_ip(request), detail=f"id={pid} file={p['filename']}")
     return FileResponse(path, media_type="application/pdf", filename=safe_name,
                         content_disposition_type="inline")
 
@@ -655,7 +734,9 @@ def post_chat(body: ChatIn, request: Request, user: dict = Depends(auth.get_curr
     msg = (body.message or "").strip()[:4000]
     if not msg:
         raise HTTPException(422, "Pesan tidak boleh kosong.")
-    return chat.reply_chat(msg, body.history[-20:], body.context, build_view)
+    reply = chat.reply_chat(msg, body.history[-20:], body.context, build_view)
+    security.audit("chat_asked", actor=user, ip=security.client_ip(request), detail=f"len={len(msg)} q={msg[:80]}")
+    return reply
 
 
 @app.exception_handler(Exception)

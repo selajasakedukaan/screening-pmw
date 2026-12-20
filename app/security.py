@@ -7,7 +7,9 @@
 """
 from __future__ import annotations
 
+import contextvars
 import logging
+import queue
 import threading
 import time
 from collections import deque
@@ -17,9 +19,21 @@ from urllib.parse import urlparse
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from . import db
+from . import config, db
 
 logger = logging.getLogger("pmw.security")
+
+# Mutable list inside ContextVar so sync FastAPI threadpool endpoints share the flag with middleware
+_req_audit_flag: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("pmw_req_audit_flag", default=None)
+
+# Async batched audit log writer (non-blocking O(1) on request path)
+_audit_queue: queue.Queue[tuple | None] = queue.Queue(maxsize=2000)
+_audit_flush_event = threading.Event()
+_audit_flushed_event = threading.Event()
+_audit_worker_lock = threading.Lock()
+_audit_worker_started = False
+_AUDIT_BATCH_SIZE = 50
+_AUDIT_FLUSH_INTERVAL = 0.5
 
 # Strict CSP: script-src 'self' tanpa 'unsafe-inline'
 CSP_POLICY = (
@@ -86,6 +100,10 @@ def apply_security_headers(request: Request, response) -> None:
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
+    elif request.url.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=604800"
+    elif request.query_params.get("v") and request.url.path.endswith((".js", ".css")):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     else:
         response.headers["Cache-Control"] = "no-cache"
 
@@ -133,6 +151,92 @@ def ensure_within_dir(path: Path, base_dir: Path) -> Path:
 
 
 # --------------------------------------------------------------------------- Audit Log (A09)
+def reset_request_audit_flag() -> contextvars.Token:
+    return _req_audit_flag.set([False])
+
+
+def was_request_audited() -> bool:
+    flag = _req_audit_flag.get()
+    return bool(flag and flag[0])
+
+
+def _write_audit_batch(batch: list[tuple]) -> None:
+    if not batch:
+        return
+    sql = "INSERT INTO audit_logs(created_at, event, actor_id, actor_username, ip, detail) VALUES(?,?,?,?,?,?)"
+    try:
+        with db.conn() as c:
+            stmt = db._to_pg(sql) if config.use_postgres() else sql
+            if config.use_postgres():
+                with c.cursor() as cur:
+                    cur.executemany(stmt, batch)
+            else:
+                c.executemany(stmt, batch)
+    except Exception:
+        logger.warning("Gagal menulis batch audit_log (%d baris)", len(batch))
+
+
+def _audit_worker() -> None:
+    batch: list[tuple] = []
+    while True:
+        try:
+            item = _audit_queue.get(timeout=_AUDIT_FLUSH_INTERVAL)
+            if item is None:
+                _write_audit_batch(batch)
+                batch.clear()
+                _audit_flushed_event.set()
+                continue
+            batch.append(item)
+            # Kuras item lain yang sudah siap dalam antrean agar 1 transaksi DB
+            while len(batch) < _AUDIT_BATCH_SIZE:
+                try:
+                    nxt = _audit_queue.get_nowait()
+                    if nxt is None:
+                        _write_audit_batch(batch)
+                        batch.clear()
+                        _audit_flushed_event.set()
+                        break
+                    batch.append(nxt)
+                except queue.Empty:
+                    break
+            if len(batch) >= _AUDIT_BATCH_SIZE or _audit_flush_event.is_set():
+                _write_audit_batch(batch)
+                batch.clear()
+                _audit_flush_event.clear()
+        except queue.Empty:
+            if batch:
+                _write_audit_batch(batch)
+                batch.clear()
+            if _audit_flush_event.is_set():
+                _audit_flush_event.clear()
+                _audit_flushed_event.set()
+
+
+def _ensure_audit_worker() -> None:
+    global _audit_worker_started
+    if _audit_worker_started:
+        return
+    with _audit_worker_lock:
+        if _audit_worker_started:
+            return
+        t = threading.Thread(target=_audit_worker, name="pmw-audit-writer", daemon=True)
+        t.start()
+        _audit_worker_started = True
+
+
+def flush_audit_queue(timeout: float = 2.0) -> None:
+    """Tunggu hingga antrean log yang tertunda (termasuk batch aktif) selesai ditulis ke DB."""
+    if not _audit_worker_started:
+        return
+    _audit_flushed_event.clear()
+    _audit_flush_event.set()
+    try:
+        _audit_queue.put_nowait(None)
+    except queue.Full:
+        return
+    _audit_flushed_event.wait(timeout=timeout)
+
+
 def audit(
     event: str,
     *,
@@ -140,23 +244,118 @@ def audit(
     ip: str | None = None,
     detail: str = "",
 ) -> None:
+    flag = _req_audit_flag.get()
+    if flag is not None:
+        flag[0] = True
     actor_id = actor.get("id") if actor else None
     actor_user = actor.get("username") if actor else None
     clean_detail = (detail or "").strip()[:500]
+    row = (db.now(), event[:64], actor_id, actor_user, (ip or "")[:64] or None, clean_detail or None)
+    _ensure_audit_worker()
     try:
-        db.execute(
-            "INSERT INTO audit_logs(created_at, event, actor_id, actor_username, ip, detail) VALUES(?,?,?,?,?,?)",
-            (db.now(), event[:64], actor_id, actor_user, (ip or "")[:64] or None, clean_detail or None),
-        )
-    except Exception:
-        logger.warning("Gagal menulis audit_log: %s", event)
+        _audit_queue.put_nowait(row)
+    except queue.Full:
+        logger.warning("Antrean audit_log penuh, melewatkan event: %s", event)
     logger.info("[AUDIT] event=%s user=%s ip=%s %s", event, actor_user or "-", ip or "-", clean_detail)
 
 
 def recent_audit_logs(limit: int = 100) -> list[dict]:
+    flush_audit_queue()
     lim = max(1, min(int(limit), 500))
     return db.rows(
         "SELECT id, created_at, event, actor_id, actor_username, ip, detail "
         "FROM audit_logs ORDER BY id DESC LIMIT ?",
         (lim,),
     )
+
+
+def _exec_rows(c, sql: str, params: list) -> list[dict]:
+    if config.use_postgres():
+        return list(c.execute(db._to_pg(sql), tuple(params)).fetchall())
+    return [dict(r) for r in c.execute(sql, tuple(params)).fetchall()]
+
+
+def _exec_one(c, sql: str, params: list) -> dict | None:
+    res = _exec_rows(c, sql, params)
+    return res[0] if res else None
+
+
+def query_audit_logs(
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    before_id: int | None = None,
+    event: str | None = None,
+    q: str | None = None,
+    include_total: bool = True,
+    include_events: bool = True,
+) -> dict:
+    flush_audit_queue()
+    lim = max(1, min(int(limit), 200))
+    off = max(0, int(offset))
+
+    # Filter umum (untuk COUNT & data)
+    base_where: list[str] = []
+    base_params: list = []
+    if event and event.strip():
+        base_where.append("event = ?")
+        base_params.append(event.strip()[:64])
+    if q and q.strip():
+        like = f"%{q.strip().lower()[:120]}%"
+        base_where.append(
+            "(LOWER(event) LIKE ? OR LOWER(COALESCE(actor_username, '')) LIKE ? "
+            "OR LOWER(COALESCE(ip, '')) LIKE ? OR LOWER(COALESCE(detail, '')) LIKE ?)"
+        )
+        base_params.extend([like, like, like, like])
+
+    # Keyset filter (untuk halaman cepat tanpa OFFSET scan)
+    page_where = list(base_where)
+    page_params = list(base_params)
+    if before_id is not None and before_id > 0:
+        page_where.append("id < ?")
+        page_params.append(int(before_id))
+
+    page_clause = (" WHERE " + " AND ".join(page_where)) if page_where else ""
+    base_clause = (" WHERE " + " AND ".join(base_where)) if base_where else ""
+
+    # Jalankan semua query yang dibutuhkan dalam SATU koneksi & SATU transaksi
+    with db.conn() as c:
+        if before_id is not None and before_id > 0:
+            fetched = _exec_rows(
+                c,
+                "SELECT id, created_at, event, actor_id, actor_username, ip, detail "
+                f"FROM audit_logs{page_clause} ORDER BY id DESC LIMIT ?",
+                [*page_params, lim + 1],
+            )
+        else:
+            fetched = _exec_rows(
+                c,
+                "SELECT id, created_at, event, actor_id, actor_username, ip, detail "
+                f"FROM audit_logs{page_clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*page_params, lim + 1, off],
+            )
+
+        has_more = len(fetched) > lim
+        items = fetched[:lim]
+        next_cursor = items[-1]["id"] if (has_more and items) else None
+
+        total: int | None = None
+        if include_total:
+            total_row = _exec_one(c, f"SELECT COUNT(*) AS n FROM audit_logs{base_clause}", base_params)
+            total = int(total_row["n"]) if total_row else 0
+
+        events: list[str] | None = None
+        if include_events:
+            ev_rows = _exec_rows(c, "SELECT DISTINCT event FROM audit_logs ORDER BY event ASC", [])
+            events = [r["event"] for r in ev_rows if r.get("event")]
+
+    out: dict = {
+        "items": items,
+        "has_more": has_more,
+        "next_cursor": next_cursor,
+    }
+    if total is not None:
+        out["total"] = total
+    if events is not None:
+        out["events"] = events
+    return out

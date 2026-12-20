@@ -267,6 +267,16 @@ function enhanceSelects(root = document) {
   });
 }
 function stopPoll() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } }
+function schedulePoll(fn, ms) {
+  stopPoll();
+  pollTimer = setTimeout(() => {
+    if (document.hidden) {
+      schedulePoll(fn, Math.max(ms, 5000));
+      return;
+    }
+    fn();
+  }, ms);
+}
 function pagerHtml(page, per, n, attr, always = false) {
   const totalPages = Math.max(1, Math.ceil(n / per));
   if (!n || (!always && n <= per)) return "";
@@ -290,7 +300,7 @@ function showAuthScreen(tab = "login", banner = null) {
     </div>
     <div class="auth-card">
       <div class="auth-brand">
-        <img src="/assets/logo-upnvjt.png" alt="Logo UPN Veteran Jawa Timur">
+        <img src="/assets/logo-upnvjt.png" alt="Logo UPN Veteran Jawa Timur" decoding="async">
         <div><h1>Screening Proposal PMW</h1><p>UPAPKK</p></div>
       </div>
       ${setup
@@ -445,7 +455,7 @@ function renderRail(route) {
   const pending = META?.pending_users || 0;
   $("#rail").innerHTML = `
     <div class="brand">
-      <img src="/assets/logo-upnvjt.png" alt="Logo UPN Veteran Jawa Timur">
+      <img src="/assets/logo-upnvjt.png" alt="Logo UPN Veteran Jawa Timur" decoding="async">
       <div><b>Screening PMW</b><span>UPAPKK</span></div>
     </div>
     <nav aria-label="Menu">
@@ -457,6 +467,7 @@ function renderRail(route) {
       ${admin ? `
         <a class="nav" href="#/pengaturan" ${cur(route.name === "pengaturan")}>Pengaturan</a>
         <a class="nav" href="#/pengguna" ${cur(route.name === "pengguna")}><span>Pengguna</span>${pending ? `<span class="nav-pending" title="${pending} menunggu persetujuan">${pending}</span>` : ""}</a>
+        <a class="nav" href="#/log" ${cur(route.name === "log")}>Log aktivitas</a>
       ` : ""}
       <div class="nav-label">Akun</div>
       <a class="nav" href="#/profil" ${cur(route.name === "profil")}><span>Profil</span><span class="n">${u?.role === "admin" ? "Admin" : "Reviewer"}</span></a>
@@ -485,6 +496,7 @@ function parseRoute() {
   if (p[0] === "pemenang") return { name: "pemenang" };
   if (p[0] === "pengaturan") return { name: "pengaturan" };
   if (p[0] === "pengguna") return { name: "pengguna" };
+  if (p[0] === "log") return { name: "log" };
   if (p[0] === "profil") return { name: "profil" };
   return { name: "home" };
 }
@@ -500,7 +512,7 @@ async function route() {
   const r = parseRoute();
   try {
     await refreshMeta(false);
-    if ((r.name === "pengaturan" || r.name === "pengguna") && !isAdmin()) {
+    if ((r.name === "pengaturan" || r.name === "pengguna" || r.name === "log") && !isAdmin()) {
       toast("Halaman ini khusus Admin.", true);
       location.hash = "#/";
       return;
@@ -509,7 +521,7 @@ async function route() {
     let cat = r.cat;
     if (r.name === "screening") { const s = await api(`/screenings/${r.id}`); cat = s.category; r._pre = s; }
     renderRail({ ...r, cat });
-    const views = { home: viewHome, bidang: viewBidang, screening: viewScreening, proposal: viewProposal, pemenang: viewPemenang, pengaturan: viewPengaturan, pengguna: viewPengguna, profil: viewProfil };
+    const views = { home: viewHome, bidang: viewBidang, screening: viewScreening, proposal: viewProposal, pemenang: viewPemenang, pengaturan: viewPengaturan, pengguna: viewPengguna, log: viewLog, profil: viewProfil };
     await views[r.name](r);
   } catch (e) {
     if (!AUTH.user) return;
@@ -543,8 +555,11 @@ function bindRowLinks() {
 }
 
 /* ------------------------------------------------------------------ Beranda */
+let _auditCache = null;
+let _auditAt = 0;
 async function viewHome() {
-  const audit = await api("/winners/audit");
+  const now = Date.now();
+  const audit = (_auditCache && (now - _auditAt) < 30000) ? _auditCache : (_auditCache = await api("/winners/audit"), _auditAt = now, _auditCache);
   const focusOf = (c) => SHORT_FOCUS[c.key] || t(c.focus);
 
   setMain(`<div class="home">
@@ -554,7 +569,7 @@ async function viewHome() {
         <p>Unggah proposal PDF, terima peringkat dan alasannya.</p>
         <ol class="steps" aria-label="Tiga langkah screening"><li><b>1</b>Pilih bidang</li><li><b>2</b>Unggah PDF</li><li><b>3</b>Tinjau hasil</li></ol>
       </div>
-      <img class="intro-photo" src="/assets/twin-tower.jpg" alt="Gedung kampus UPN Veteran Jawa Timur">
+      <img class="intro-photo" src="/assets/twin-tower.jpg" alt="Gedung kampus UPN Veteran Jawa Timur" decoding="async">
     </section>
     ${audit.ganda.length ? `<div class="warns">${notice("danger", `<b>${audit.ganda.length} peserta lolos di lebih dari satu batch.</b> <a href="#/pemenang">Periksa datanya</a>`)}</div>` : ""}
     <section id="bidang" aria-labelledby="pick-h">
@@ -761,7 +776,7 @@ async function viewScreening(r, keep = false) {
       await api(`/screenings/${v.id}`, { method: "DELETE" }); toast("Sesi dihapus."); location.hash = `#/b/${v.category}`;
     }
   });
-  if (active) pollTimer = setTimeout(() => viewScreening({ id: r.id }, true), 2200);
+  if (active) schedulePoll(() => viewScreening({ id: r.id }, true), 2500);
 }
 
 function rowHtml(i, colCount) {
@@ -799,7 +814,7 @@ async function viewProposal(r, keep = false) {
     setMain(`${crumbs(["Beranda", "#/"], [catLabel(sc.category), `#/b/${sc.category}`], [t(sc.title), `#/s/${sc.id}`], it.filename)}
       <div class="panel empty"><b>${it.status === "error" ? "Proposal gagal diproses" : "Proposal masih diproses"}</b>${it.status !== "error" ? `<span class="spin"></span>` : ""}${esc(t(it.error || it.stage || "Mohon tunggu sebentar."))}
       <div><a class="btn" href="#/s/${sc.id}">Kembali ke hasil sesi</a></div></div>`, keep);
-    if (it.status !== "error") pollTimer = setTimeout(() => viewProposal(r, true), 2000);
+    if (it.status !== "error") schedulePoll(() => viewProposal(r, true), 2500);
     return;
   }
   const res = it.result, id = res.identitas, bench = res.benchmark;
@@ -1252,6 +1267,182 @@ function dialogAddUser(onDone) {
       d.close(); toast("Pengguna ditambahkan."); await onDone();
     } catch (e) { toast(e.message, true); }
   };
+}
+
+/* ------------------------------------------------------------------ Log aktivitas (Admin) */
+const AUDIT_META = {
+  register_admin: { label: "Registrasi Admin", cls: "v-layak" },
+  register_pending: { label: "Pendaftaran baru", cls: "v-pertimbangkan" },
+  login_success: { label: "Login berhasil", cls: "v-layak" },
+  login_failed: { label: "Login gagal", cls: "v-tidak_layak" },
+  login_rate_limited: { label: "Login dibatasi", cls: "v-diskualifikasi" },
+  logout: { label: "Logout", cls: "v-tidak_layak" },
+  csrf_blocked: { label: "CSRF diblokir", cls: "v-diskualifikasi" },
+  profile_updated: { label: "Profil diubah", cls: "v-layak" },
+  password_changed: { label: "Sandi diubah", cls: "v-pertimbangkan" },
+  user_created: { label: "Pengguna dibuat", cls: "v-layak" },
+  user_updated: { label: "Pengguna diubah", cls: "v-pertimbangkan" },
+  user_deleted: { label: "Pengguna dihapus", cls: "v-diskualifikasi" },
+  settings_updated: { label: "Pengaturan diubah", cls: "v-pertimbangkan" },
+  batch_imported: { label: "Batch diimpor", cls: "v-layak" },
+  batch_deleted: { label: "Batch dihapus", cls: "v-diskualifikasi" },
+  winner_added: { label: "Penerima ditambah", cls: "v-layak" },
+  winner_updated: { label: "Penerima diubah", cls: "v-pertimbangkan" },
+  winner_deleted: { label: "Penerima dihapus", cls: "v-diskualifikasi" },
+  screening_created: { label: "Sesi dibuat", cls: "v-layak" },
+  screening_updated: { label: "Sesi diubah", cls: "v-pertimbangkan" },
+  screening_deleted: { label: "Sesi dihapus", cls: "v-diskualifikasi" },
+  screening_exported: { label: "Ekspor Excel", cls: "v-layak" },
+  files_added: { label: "Unggah PDF", cls: "v-layak" },
+  proposal_decision: { label: "Keputusan proposal", cls: "v-pertimbangkan" },
+  proposal_retried: { label: "Proses ulang proposal", cls: "v-pertimbangkan" },
+  proposal_deleted: { label: "Proposal dihapus", cls: "v-diskualifikasi" },
+  proposal_pdf_viewed: { label: "Lihat PDF proposal", cls: "v-tidak_layak" },
+  chat_asked: { label: "Tanya Asisten AI", cls: "v-tidak_layak" },
+  api_activity: { label: "Aktivitas API", cls: "v-tidak_layak" },
+};
+const auditInfo = (ev) => AUDIT_META[ev] || { label: ev, cls: "v-tidak_layak" };
+
+async function viewLog() {
+  const state = {
+    q: "",
+    event: "",
+    page: 1,
+    per: 20,
+    total: 0,
+    cursors: [null], // cursors[page - 1] = before_id untuk halaman tersebut
+    cache: new Map(), // page -> { items, has_more, next_cursor }
+  };
+  setMain(`
+    <div class="page-head">
+      <div><h1>Log aktivitas</h1><p class="sub">Riwayat kejadian keamanan dan aktivitas pengguna yang tercatat oleh sistem.</p></div>
+      <div class="head-actions"><button class="btn" id="logRefresh" type="button">Muat ulang</button></div>
+    </div>
+    <div class="toolbar">
+      <div class="grow"><input id="lq" type="search" placeholder="Cari kejadian, username, IP, atau detail" aria-label="Cari log aktivitas"></div>
+      <select id="lef" aria-label="Saring jenis kejadian"><option value="">Semua kejadian</option></select>
+      <span class="count" id="lcount" aria-live="polite"></span>
+    </div>
+    <div class="panel flush">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Waktu</th><th>Kejadian</th><th>Pengguna</th><th>IP</th><th>Detail</th></tr></thead>
+          <tbody id="lb"></tbody>
+        </table>
+      </div>
+      <div id="log-pager"></div>
+    </div>`);
+
+  setChatContext({}, "Log aktivitas");
+
+  let lastEventsKey = "";
+  let syncingEvents = false;
+  let reqSeq = 0;
+
+  const renderPage = (items, hasMore) => {
+    const filtered = !!(state.q.trim() || state.event);
+    $("#lcount").textContent = filtered ? `${state.total} log cocok` : `${state.total} log`;
+    $("#lb").innerHTML = items.map((row) => {
+      const info = auditInfo(row.event);
+      return `<tr>
+        <td class="small muted">${esc(fdate(row.created_at))}</td>
+        <td><span class="badge ${esc(info.cls)}" title="${esc(row.event)}">${esc(info.label)}</span></td>
+        <td class="num">${row.actor_username ? `@${esc(row.actor_username)}` : `<span class="muted">–</span>`}</td>
+        <td class="small num muted">${esc(row.ip || "–")}</td>
+        <td class="small">${row.detail ? esc(row.detail) : `<span class="muted">–</span>`}</td>
+      </tr>`;
+    }).join("") || `<tr><td colspan="5" class="empty">${filtered ? "Tidak ada log yang cocok dengan filter." : "Belum ada catatan aktivitas."}</td></tr>`;
+
+    const totalPages = Math.max(1, Math.ceil(state.total / state.per));
+    const showPager = state.total > state.per || state.page > 1 || hasMore;
+    if (!showPager) {
+      $("#log-pager").innerHTML = "";
+      return;
+    }
+    const start = (state.page - 1) * state.per + 1;
+    const end = Math.min((state.page - 1) * state.per + items.length, state.total);
+    $("#log-pager").innerHTML = `<div class="pager"><span>Menampilkan ${items.length ? `${start}–${end}` : 0} dari ${state.total}</span><div class="pages">
+      <button class="btn sm" data-lp="${state.page - 1}" ${state.page <= 1 ? "disabled" : ""}>Sebelumnya</button><span>${state.page} / ${totalPages}</span>
+      <button class="btn sm" data-lp="${state.page + 1}" ${!hasMore ? "disabled" : ""}>Berikutnya</button></div></div>`;
+    $$("#log-pager [data-lp]").forEach((b) => b.addEventListener("click", () => {
+      const next = +b.dataset.lp;
+      if (next < 1 || next === state.page) return;
+      state.page = next;
+      load({ reset: false, forceEvents: false });
+    }));
+  };
+
+  const load = async ({ reset = false, forceEvents = false } = {}) => {
+    if (reset) {
+      state.page = 1;
+      state.cursors = [null];
+      state.cache.clear();
+    }
+
+    // Pakai cache klien jika halaman sudah pernah dimuat (Sebelumnya jadi instan 0ms)
+    const cached = state.cache.get(state.page);
+    if (cached && !reset && !forceEvents) {
+      renderPage(cached.items, cached.has_more);
+      return;
+    }
+
+    const seq = ++reqSeq;
+    const needTotal = reset || state.page === 1;
+    const needEvents = forceEvents || !lastEventsKey;
+    const beforeId = state.cursors[state.page - 1] ?? null;
+
+    const params = new URLSearchParams({
+      limit: String(state.per),
+      include_total: needTotal ? "1" : "0",
+      include_events: needEvents ? "1" : "0",
+    });
+    if (beforeId) params.set("before_id", String(beforeId));
+    if (state.event) params.set("event", state.event);
+    if (state.q.trim()) params.set("q", state.q.trim());
+
+    try {
+      const data = await api(`/audit-logs?${params.toString()}`);
+      if (seq !== reqSeq) return;
+      if (needEvents && Array.isArray(data.events)) {
+        const key = data.events.join("|");
+        if (key !== lastEventsKey) {
+          lastEventsKey = key;
+          const sel = $("#lef");
+          const cur = state.event;
+          sel.innerHTML = `<option value="">Semua kejadian</option>` + data.events.map((ev) => {
+            const info = auditInfo(ev);
+            return `<option value="${esc(ev)}" ${cur === ev ? "selected" : ""}>${esc(info.label)}</option>`;
+          }).join("");
+          syncingEvents = true;
+          sel.dispatchEvent(new Event("change", { bubbles: false }));
+          syncingEvents = false;
+        }
+      }
+      if (typeof data.total === "number") state.total = data.total;
+      const items = data.items || [];
+      const hasMore = !!data.has_more;
+      if (data.next_cursor) state.cursors[state.page] = data.next_cursor;
+      state.cache.set(state.page, { items, has_more: hasMore, next_cursor: data.next_cursor });
+      renderPage(items, hasMore);
+    } catch (e) {
+      if (seq !== reqSeq) return;
+      $("#lb").innerHTML = `<tr><td colspan="5" class="empty">${esc(e.message)}</td></tr>`;
+    }
+  };
+
+  let searchTimer = null;
+  $("#lq").addEventListener("input", (e) => {
+    state.q = e.target.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => load({ reset: true, forceEvents: false }), 220);
+  });
+  $("#lef").addEventListener("change", (e) => {
+    if (syncingEvents) return;
+    state.event = e.target.value;
+    load({ reset: true, forceEvents: false });
+  });
+  $("#logRefresh").addEventListener("click", () => load({ reset: true, forceEvents: true }));
+  await load({ reset: true, forceEvents: true });
 }
 
 /* ------------------------------------------------------------------ Profil akun */

@@ -1,3 +1,12 @@
+---
+title: Screening Proposal PMW
+emoji: 📋
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 7860
+---
+
 # Agen Screening Proposal PMW — UPAPKK
 
 Aplikasi web untuk menyaring proposal Program Mahasiswa Wirausaha (PMW) **per bidang**

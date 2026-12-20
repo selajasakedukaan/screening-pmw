@@ -16,6 +16,8 @@ from . import config
 _lock = threading.RLock()
 _pg_pool: queue.LifoQueue = queue.LifoQueue(maxsize=8)
 _PG_MAX_IDLE_SEC = 90.0
+_settings_cache: tuple[float, dict] | None = None
+_SETTINGS_CACHE_TTL = 30.0
 
 SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
@@ -320,13 +322,33 @@ def execute(sql: str, params: Iterable = ()) -> int:
 
 
 # ---------- settings ----------
+def _copy_settings(s: dict) -> dict:
+    out = dict(s)
+    if isinstance(out.get("quota"), dict):
+        out["quota"] = dict(out["quota"])
+    return out
+
+
+def invalidate_settings_cache() -> None:
+    global _settings_cache
+    with _lock:
+        _settings_cache = None
+
+
 def get_settings() -> dict:
-    s = dict(DEFAULT_SETTINGS)
+    global _settings_cache
+    now_ts = time.monotonic()
+    with _lock:
+        if _settings_cache and now_ts < _settings_cache[0]:
+            return _copy_settings(_settings_cache[1])
+    s = _copy_settings(DEFAULT_SETTINGS)
     for r in rows("SELECT key, value FROM settings"):
         try:
             s[r["key"]] = json.loads(r["value"])
         except json.JSONDecodeError:
             pass
+    with _lock:
+        _settings_cache = (now_ts + _SETTINGS_CACHE_TTL, _copy_settings(s))
     return s
 
 
@@ -341,6 +363,7 @@ def save_settings(new: dict) -> dict:
         for k, v in new.items():
             if k in allowed:
                 c.execute(stmt, (k, json.dumps(v)))
+    invalidate_settings_cache()
     return get_settings()
 
 
